@@ -1,4 +1,4 @@
-namespace douze
+namespace bouze
 
 pub struct EvalArg {
     pub name: str,
@@ -14,7 +14,7 @@ pub fn apply_filter(
     meta: Metadata,
     fallback: Option<Node>,
     ctx: BuildContext,
-) -> LiquidVal fails { DouzeError } {
+) -> LiquidVal fails { BouzeError } {
     match name {
         "raw" => LiquidVal { node: move input.node, raw: true }
 
@@ -950,7 +950,7 @@ priv fn render_feed_filter(
     meta: Metadata,
     fallback: Option<Node>,
     ctx: BuildContext,
-) -> str fails { DouzeError } {
+) -> str fails { BouzeError } {
     let format = arg_str(args, 0, "")
     if format != "rss" && format != "atom" && format != "json" {
         fail err("feed needs a format, 'rss', 'atom' or 'json', not '$format'")

@@ -1,4 +1,4 @@
-namespace douze
+namespace bouze
 
 priv fn test_ctx() -> BuildContext {
     BuildContext {
@@ -87,7 +87,7 @@ test "markdown extensions: asides, alerts, tabs, math, diagrams, charts, tables,
         joined.push_str(line)
         joined.push_byte('\n')
     }
-    let res = render_douze_markdown(joined.to_str() ?? "", "/_content/test.md", ScopeSet.empty(), opts)
+    let res = render_bouze_markdown(joined.to_str() ?? "", "/_content/test.md", ScopeSet.empty(), opts)
     assert res.has_tabs
     assert res.has_math
     assert res.html.contains("class=\"aside aside--note\"")

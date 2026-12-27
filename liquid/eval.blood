@@ -1,4 +1,4 @@
-namespace douze
+namespace bouze
 
 @derive(Copy, Eq)
 priv enum FlowSignal {
@@ -252,7 +252,7 @@ pub fn render_liquid(
     enc: EncoderKind,
     protect_fences: bool,
     extra_locals: Vec<(str, LiquidVal)>,
-) -> RenderResult fails { DouzeError } {
+) -> RenderResult fails { BouzeError } {
     let work_src = src.clone()
     let fences = FenceTable { entries: [] }
     if protect_fences {
@@ -295,7 +295,7 @@ pub fn render_parsed_liquid(
     ctx: BuildContext,
     enc: EncoderKind,
     move extra_locals: Vec<(str, LiquidVal)>,
-) -> RenderResult fails { DouzeError } {
+) -> RenderResult fails { BouzeError } {
     let st = LiquidState.new()
     for pair in move extra_locals {
         st.set_assign(pair.0, move pair.1)
@@ -314,7 +314,7 @@ priv fn eval_stmts(
     ctx: BuildContext,
     enc: EncoderKind,
     mut out: std.bytes.Bytes,
-) fails { DouzeError } {
+) fails { BouzeError } {
     for stmt in stmts {
         if !(st.signal is .Normal) {
             break
@@ -332,7 +332,7 @@ priv fn eval_stmt(
     ctx: BuildContext,
     enc: EncoderKind,
     mut out: std.bytes.Bytes,
-) fails { DouzeError } {
+) fails { BouzeError } {
     match stmt {
         .Text(s) => out.push_str(s)
         .Output(expr) => {
@@ -563,7 +563,7 @@ priv fn eval_expr(
     meta: Metadata,
     fallback: Option<Node>,
     ctx: BuildContext,
-) -> LiquidVal fails { DouzeError } {
+) -> LiquidVal fails { BouzeError } {
     match expr {
         .LitNull => LiquidVal.of(.Null)
         .LitBool(b) => LiquidVal.of(.Bool(b))

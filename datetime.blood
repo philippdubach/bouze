@@ -1,4 +1,4 @@
-namespace douze
+namespace bouze
 
 /// A point in time with a fixed UTC offset in seconds (preserving original offset like -06:00).
 @derive(Copy, Eq, Show)

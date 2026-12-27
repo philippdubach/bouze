@@ -1,4 +1,5 @@
 .blood/
+.bouze/
 .douze/
 _site/
 *.exe
@@ -8,5 +9,4 @@ _site/
 *.exp
 *.o
 *.obj
-/douze
 /bouze

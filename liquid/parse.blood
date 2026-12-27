@@ -1,4 +1,4 @@
-namespace douze
+namespace bouze
 
 priv enum RawToken {
     Text(str),
@@ -8,7 +8,7 @@ priv enum RawToken {
 
 /// Tokenize Liquid template source into text, `{{ ... }}`, and `{% ... %}` tokens,
 /// handling `{# ... #}` comments, `{% raw %}`, `{% comment %}`, and `{{-`/`-}}`/`{%-`/`-%}` trimming.
-priv fn tokenize_liquid(src: str) -> Vec<RawToken> fails { DouzeError } {
+priv fn tokenize_liquid(src: str) -> Vec<RawToken> fails { BouzeError } {
     let raw: Vec<RawToken> = []
     let i: u64 = 0
     let line: u64 = 1
@@ -236,7 +236,7 @@ priv fn advance_line_col(src: str, from: u64, to: u64, mut line: u64, mut col: u
 // Template Statement Parser
 // ============================================================
 
-pub fn parse_liquid(src: str) -> LiquidTemplate fails { DouzeError } {
+pub fn parse_liquid(src: str) -> LiquidTemplate fails { BouzeError } {
     let tokens = tokenize_liquid(src)?
     let pos: u64 = 0
     let (stmts, stop) = parse_block(tokens, mut pos, [])?
@@ -263,7 +263,7 @@ priv fn contains_stop(stops: Vec<str>, tag: str) -> bool {
     false
 }
 
-priv fn parse_block(tokens: Vec<RawToken>, mut pos: u64, stops: Vec<str>) -> (Vec<Stmt>, str) fails { DouzeError } {
+priv fn parse_block(tokens: Vec<RawToken>, mut pos: u64, stops: Vec<str>) -> (Vec<Stmt>, str) fails { BouzeError } {
     let stmts: Vec<Stmt> = []
     while pos < tokens.len() {
         match tokens[pos] {
@@ -473,7 +473,7 @@ priv enum ExprTok {
     Eof,
 }
 
-priv fn lex_expr(s: str, line: u64, col: u64) -> Vec<ExprTok> fails { DouzeError } {
+priv fn lex_expr(s: str, line: u64, col: u64) -> Vec<ExprTok> fails { BouzeError } {
     let out: Vec<ExprTok> = []
     let i: u64 = 0
     while i < s.len() {
@@ -587,14 +587,14 @@ priv fn is_ident_cont(b: u8) -> bool {
     is_ident_start(b) || (b >= '0' && b <= '9') || b == '-' || b == '?'
 }
 
-priv fn parse_expr_str(s: str, line: u64, col: u64) -> Expr fails { DouzeError } {
+priv fn parse_expr_str(s: str, line: u64, col: u64) -> Expr fails { BouzeError } {
     let toks = lex_expr(s, line, col)?
     let p: u64 = 0
     let e = parse_filtered_expr(toks, mut p, line, col)?
     e
 }
 
-priv fn parse_cond_str(s: str, line: u64, col: u64) -> Expr fails { DouzeError } {
+priv fn parse_cond_str(s: str, line: u64, col: u64) -> Expr fails { BouzeError } {
     let toks = lex_expr(s, line, col)?
     let p: u64 = 0
     parse_or_expr(toks, mut p, line, col)?
@@ -602,7 +602,7 @@ priv fn parse_cond_str(s: str, line: u64, col: u64) -> Expr fails { DouzeError }
 
 /// Liquid evaluates `and` and `or` with equal precedence, right-associative (or standard):
 /// note `a and b != true` works cleanly because comparisons bind tighter than `and`/`or`.
-priv fn parse_or_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> Expr fails { DouzeError } {
+priv fn parse_or_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> Expr fails { BouzeError } {
     let left = parse_and_expr(toks, mut p, line, col)?
     while toks[p] is .Ident(kw) && kw == "or" {
         p = p + 1
@@ -612,7 +612,7 @@ priv fn parse_or_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> Ex
     left
 }
 
-priv fn parse_and_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> Expr fails { DouzeError } {
+priv fn parse_and_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> Expr fails { BouzeError } {
     let left = parse_not_expr(toks, mut p, line, col)?
     while toks[p] is .Ident(kw) && kw == "and" {
         p = p + 1
@@ -622,7 +622,7 @@ priv fn parse_and_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> E
     left
 }
 
-priv fn parse_not_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> Expr fails { DouzeError } {
+priv fn parse_not_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> Expr fails { BouzeError } {
     if toks[p] is .Ident(kw) && kw == "not" {
         p = p + 1
         let inner = parse_not_expr(toks, mut p, line, col)?
@@ -631,7 +631,7 @@ priv fn parse_not_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> E
     parse_cmp_expr(toks, mut p, line, col)?
 }
 
-priv fn parse_cmp_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> Expr fails { DouzeError } {
+priv fn parse_cmp_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> Expr fails { BouzeError } {
     let left = parse_filtered_expr(toks, mut p, line, col)?
     let op_opt: Option<BinOp> = match toks[p] {
         .EqEq => .Some(.Eq)
@@ -651,7 +651,7 @@ priv fn parse_cmp_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> E
     left
 }
 
-priv fn parse_filtered_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> Expr fails { DouzeError } {
+priv fn parse_filtered_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> Expr fails { BouzeError } {
     let base = parse_primary(toks, mut p, line, col)?
     if !(toks[p] is .Pipe) {
         return base
@@ -688,7 +688,7 @@ priv fn parse_filtered_expr(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64)
     .Filter { input: Box.new(move base), calls: move calls }
 }
 
-priv fn parse_primary(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> Expr fails { DouzeError } {
+priv fn parse_primary(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> Expr fails { BouzeError } {
     match toks[p] {
         .StrLit(s) => { p = p + 1; .LitStr(s.clone()) }
         .IntLit(v) => { p = p + 1; .LitInt(v) }
@@ -753,7 +753,7 @@ priv fn parse_primary(toks: Vec<ExprTok>, mut p: u64, line: u64, col: u64) -> Ex
     }
 }
 
-priv fn parse_assign(rest: str, line: u64, col: u64) -> Stmt fails { DouzeError } {
+priv fn parse_assign(rest: str, line: u64, col: u64) -> Stmt fails { BouzeError } {
     let toks = lex_expr(rest, line, col)?
     let p: u64 = 0
     let .Ident(vname) = toks[p] else {
@@ -769,7 +769,7 @@ priv fn parse_assign(rest: str, line: u64, col: u64) -> Stmt fails { DouzeError 
     .Assign { name, value: move val }
 }
 
-priv fn parse_for_header(rest: str, line: u64, col: u64) -> (str, Expr, Option<Expr>, Option<Expr>, bool) fails { DouzeError } {
+priv fn parse_for_header(rest: str, line: u64, col: u64) -> (str, Expr, Option<Expr>, Option<Expr>, bool) fails { BouzeError } {
     let toks = lex_expr(rest, line, col)?
     let p: u64 = 0
     let .Ident(vn) = toks[p] else {
@@ -809,7 +809,7 @@ priv fn parse_for_header(rest: str, line: u64, col: u64) -> (str, Expr, Option<E
     (var_name, collection, limit, offset, reversed)
 }
 
-priv fn parse_when_values(rest: str, line: u64, col: u64) -> Vec<Expr> fails { DouzeError } {
+priv fn parse_when_values(rest: str, line: u64, col: u64) -> Vec<Expr> fails { BouzeError } {
     let toks = lex_expr(rest, line, col)?
     let p: u64 = 0
     let vals: Vec<Expr> = []
@@ -826,7 +826,7 @@ priv fn parse_when_values(rest: str, line: u64, col: u64) -> Vec<Expr> fails { D
     vals
 }
 
-priv fn parse_include_args(rest: str, line: u64, col: u64) -> (Expr, Vec<NamedArg>) fails { DouzeError } {
+priv fn parse_include_args(rest: str, line: u64, col: u64) -> (Expr, Vec<NamedArg>) fails { BouzeError } {
     let toks = lex_expr(rest, line, col)?
     let p: u64 = 0
     let tmpl = parse_primary(toks, mut p, line, col)?
@@ -848,7 +848,7 @@ priv fn parse_include_args(rest: str, line: u64, col: u64) -> (Expr, Vec<NamedAr
     (tmpl, args)
 }
 
-priv fn parse_cycle(rest: str, line: u64, col: u64) -> (str, Vec<Expr>) fails { DouzeError } {
+priv fn parse_cycle(rest: str, line: u64, col: u64) -> (str, Vec<Expr>) fails { BouzeError } {
     let toks = lex_expr(rest, line, col)?
     let p: u64 = 0
     let group = ""

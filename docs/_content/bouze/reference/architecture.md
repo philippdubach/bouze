@@ -3,7 +3,7 @@ title: Architecture & packages
 description: Pure-Blood module layout, package.blood dependencies, and execution pipeline internals.
 ---
 
-Bouze is a standalone Blood package (`package.blood`) organized as a flat `douze` namespace with zero C bindings or external runtime libraries.
+Bouze is a standalone Blood package (`package.blood`) organized as a flat `bouze` namespace with zero C bindings or external runtime libraries.
 
 ## Package dependencies
 

@@ -1,7 +1,7 @@
 Package {
-    name: "douze"
+    name: "bouze"
     version: "0.1.0"
-    entry: "douze.main"
+    entry: "bouze.main"
     deps: [
         Dep { name: "csv", source: .Blood }
         Dep { name: "html", source: .Blood }
