@@ -1,6 +1,7 @@
 Package {
     name: "bouze"
     version: "0.1.0"
+    toolchain: "0.0.24"
     entry: "bouze.main"
     deps: [
         Dep { name: "csv", source: .Blood }
