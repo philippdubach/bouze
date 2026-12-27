@@ -22,7 +22,7 @@ On every push to `main`, GitHub Actions installs Blood `0.0.24`, runs `blood che
 
 ## Where to go next
 
-- [Getting started](getting-started.md) — install Blood, compile `bouze`, and build your first site in under a minute.
+- [Getting started](getting-started.md) — install the prebuilt `v0.1.0` binary and build your first site in under a minute.
 - [Workflows](workflows.md) — understand `douze.yml`, step dependencies, scopes, and the default workflow.
 - [Markdown](markdown.md) — live examples of diagrams, charts, MathML, alerts, asides, and tabs rendered by Bouze.
 - [Liquid templates](liquid.md) — layouts, includes, variables, and Douze's navigation, taxonomy, and feed filters.

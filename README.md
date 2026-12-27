@@ -4,33 +4,55 @@ A pure-[Blood](https://github.com/anomalyco/blood) rewrite of [Douze](https://gi
 
 **Documentation:** [sebastienros.github.io/bouze](https://sebastienros.github.io/bouze/) (built with `bouze` itself from [`docs/`](docs/)).
 
-Zero C/FFI dependencies — built entirely on Blood's standard library (`std.tasks.PoolTasks`, `std.sys.Fs`, `std.sys.Net`) and first-party pure-Blood packages (`yaml`, `md`, `toml`, `csv`, `xml`, `html`, `syntax`, `mermaid`, `math.tex`).
+Zero C/FFI dependencies — compiled to a single ~4.5 MiB native executable built entirely on Blood's standard library (`std.tasks.PoolTasks`, `std.sys.Fs`, `std.sys.Net`) and first-party pure-Blood packages (`yaml`, `md`, `toml`, `csv`, `xml`, `html`, `syntax`, `mermaid`, `math.tex`).
 
-## Build & Run
+## Install
+
+Prebuilt native binaries are published on [GitHub Releases](https://github.com/sebastienros/bouze/releases) for Linux (`linux-x64`, `linux-arm64`) and macOS Apple silicon (`osx-arm64`).
 
 ```sh
-# Fetch locked Blood packages
-blood pkg fetch
+# Install the latest release into ~/.bouze/bin (verifies SHA-256)
+curl -fsSL https://github.com/sebastienros/bouze/releases/latest/download/install.sh | sh
 
-# Type-check and run unit/integration tests
-blood check
-blood test
+# Or pin v0.1.0 explicitly
+curl -fsSL https://github.com/sebastienros/bouze/releases/download/v0.1.0/install.sh | sh -s -- --version 0.1.0
+```
 
-# Build optimized native executable
-blood build -o bouze
+Verify the installation and build a site:
+
+```sh
+bouze --version
 
 # Build a site (parallel across all CPU cores by default)
-./bouze -s path/to/site -o path/to/_site
+bouze -s path/to/site -o path/to/_site
 
 # Control worker parallelism
-./bouze -p 4 -s path/to/site -o path/to/_site
+bouze -p 4 -s path/to/site -o path/to/_site
 
 # Build and serve a site locally over HTTP
-./bouze serve -s path/to/site --port 8080
+bouze serve -s path/to/site --port 8080
 
 # Print the effective workflow YAML (including inferred default workflow)
-./bouze --print-workflow -s path/to/site
+bouze --print-workflow -s path/to/site
 ```
+
+## Build from Source
+
+Requires Blood `0.0.24` (and `clang` on Linux):
+
+```sh
+# Install pinned Blood 0.0.24
+./scripts/setup-blood.sh
+export PATH="$HOME/.blood/bin:$PATH"
+
+# Fetch locked Blood packages, check, test, and build ./bouze
+blood pkg fetch
+blood check
+blood test
+blood build -o bouze
+```
+
+Or run `./scripts/build.sh --docs` to execute all checks, build `./bouze`, and build `docs/`.
 
 ## Implemented Features
 

@@ -8,23 +8,23 @@ search: false
 <main id="main" class="home" data-search-ignore>
   <section class="hero">
     <div class="hero__copy">
-      <p class="eyebrow"><span class="eyebrow__dot"></span>Pure Blood · 4.5 MiB native binary · Zero C/FFI</p>
+      <p class="eyebrow"><span class="eyebrow__dot"></span>v0.1.0 · Pure Blood · 4.5 MiB native binary · Zero C/FFI</p>
       <h1 class="hero__title">Douze, rewritten in Blood. <em>4.5 MiB. Every core.</em></h1>
       <p class="hero__lede">Bouze is a pure-Blood implementation of <a href="{{ meta.douze_repo }}">Douze</a>. Same <code>douze.yml</code> workflows, same Liquid templates and Markdown extensions, compiled to a single 4.5 MiB native executable powered by Blood's work-stealing thread pool.</p>
       <div class="hero__actions">
-        <a class="button button--primary" href="{{ meta.base }}guide/getting-started/">Get started</a>
+        <a class="button button--primary" href="{{ meta.base }}guide/getting-started/">Install v0.1.0</a>
         <a class="button button--ghost" href="{{ meta.base }}guide/benchmarks/">See benchmarks</a>
       </div>
       <div class="install" data-copy-root>
         <span class="install__prompt" aria-hidden="true">$</span>
-        <code class="install__command">git clone https://github.com/sebastienros/bouze &amp;&amp; cd bouze &amp;&amp; blood build -o bouze</code>
+        <code class="install__command">curl -fsSL https://github.com/sebastienros/bouze/releases/latest/download/install.sh | sh</code>
         <button class="install__copy" type="button" data-copy>Copy</button>
       </div>
     </div>
     <div class="hero__visual" aria-label="A Bouze build in a terminal">
       <div class="terminal">
         <div class="terminal__bar"><span></span><span></span><span></span><p>~/bouze</p></div>
-{% raw %}<pre class="terminal__body"><code><span class="t-prompt">$</span> ./bouze -s docs --no-cache
+{% raw %}<pre class="terminal__body"><code><span class="t-prompt">$</span> bouze -s docs --no-cache
 <span class="t-ok">✓</span> site-data        5 files    <span class="t-dim">0.00 s</span>
 <span class="t-ok">✓</span> folder-data      0 files    <span class="t-dim">0.00 s</span>
 <span class="t-ok">✓</span> pages           18 files    <span class="t-dim">0.00 s</span>
@@ -125,9 +125,9 @@ search: false
   </section>
 
   <section class="cta">
-    <h2>Build from source in seconds.</h2>
-    <p>Install Blood 0.0.24, compile <code>bouze</code>, and serve this documentation site locally with one command.</p>
-    <a class="button button--primary" href="{{ meta.base }}guide/getting-started/">Read the getting started guide</a>
+    <h2>One 4.5 MiB binary. Zero runtime dependencies.</h2>
+    <p>Install the prebuilt <code>v0.1.0</code> binary for Linux or macOS in seconds — no Blood compiler, .NET, or Node.js required.</p>
+    <a class="button button--primary" href="{{ meta.base }}guide/getting-started/">Install Bouze v0.1.0</a>
   </section>
 </main>
 <footer class="site-footer">
