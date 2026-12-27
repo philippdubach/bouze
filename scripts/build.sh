@@ -6,6 +6,9 @@ cd "$ROOT_DIR"
 
 export PATH="$HOME/.blood/bin:$PATH"
 
+echo "==> blood pkg fetch"
+blood pkg fetch
+
 echo "==> blood check"
 blood check
 

@@ -52,6 +52,9 @@ jobs:
       - name: Setup Blood
         run: ./scripts/setup-blood.sh
 
+      - name: Fetch Blood packages
+        run: blood pkg fetch
+
       - name: Build bouze
         run: blood build -o ./bouze
 

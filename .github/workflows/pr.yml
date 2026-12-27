@@ -31,10 +31,16 @@ jobs:
 
     - uses: actions/cache@v6
       with:
-        path: ~/.cache/blood
+        path: |
+          ~/.cache/blood
+          ~/Library/Caches/blood
         key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.lock') }}
         restore-keys: |
           blood-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Fetch Blood packages
+      shell: bash
+      run: blood pkg fetch
 
     - name: Check and test
       shell: bash

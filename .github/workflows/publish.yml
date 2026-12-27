@@ -52,6 +52,10 @@ jobs:
       shell: bash
       run: bash scripts/setup-blood.sh
 
+    - name: Fetch Blood packages
+      shell: bash
+      run: blood pkg fetch
+
     - name: Check and test
       shell: bash
       run: |

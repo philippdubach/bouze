@@ -29,6 +29,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 :::
 :::tab[Manual blood commands]
 ```bash
+blood pkg fetch
 blood check
 blood test
 blood build -o ./bouze

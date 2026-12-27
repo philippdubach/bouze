@@ -9,6 +9,9 @@ Zero C/FFI dependencies — built entirely on Blood's standard library (`std.tas
 ## Build & Run
 
 ```sh
+# Fetch locked Blood packages
+blood pkg fetch
+
 # Type-check and run unit/integration tests
 blood check
 blood test
