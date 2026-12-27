@@ -1,0 +1,78 @@
+{
+  "$schema": "https://raw.githubusercontent.com/hashgraph-online/awesome-blood/main/schema/blood-resource-v1.2.0.schema.json",
+  "specVersion": "1.2.0",
+  "name": "liquid",
+  "version": "0.1.0",
+  "kind": "package",
+  "summary": "Zero-dependency, zero-capability Liquid template engine in pure Blood with Fluid-style options, host hooks, and Golden Liquid compliance tests.",
+  "url": "https://github.com/sebastienros/bouze/blob/main/pkg/liquid/README.md",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sebastienros/bouze"
+  },
+  "documentation": "https://github.com/sebastienros/bouze/blob/main/pkg/liquid/README.md",
+  "license": "MIT",
+  "packages": [
+    {
+      "path": ".",
+      "releaseTag": "v{version}",
+      "access": []
+    }
+  ],
+  "blood": {
+    "testedVersions": [
+      "0.0.24"
+    ],
+    "notes": "Tested with Blood 0.0.24. Blood is pre-alpha with no backward-compatibility guarantee before 1.0."
+  },
+  "platforms": [
+    "linux",
+    "macos",
+    "windows",
+    "wasm"
+  ],
+  "maturity": "alpha",
+  "topics": [
+    "liquid",
+    "templates",
+    "templating",
+    "html"
+  ],
+  "maintainers": [
+    {
+      "github": "sebastienros",
+      "name": "Sébastien Ros"
+    }
+  ],
+  "usage": {
+    "summary": "Add the package from the pkg/liquid subfolder of sebastienros/bouze, then parse and render Liquid templates with liquid.parse and liquid.render.",
+    "commands": [
+      {
+        "label": "Add dependency",
+        "command": "blood pkg add github:sebastienros/bouze --path pkg/liquid"
+      },
+      {
+        "label": "Run tests",
+        "command": "blood test"
+      }
+    ]
+  },
+  "safety": {
+    "notes": [
+      "Declares caps: [] (no runtime host capabilities) and has zero external dependencies; Blood itself is pre-alpha.",
+      "Configure TemplateOptions resource limits (max_steps, max_output_size, max_collection_size, max_recursion) when rendering untrusted templates."
+    ]
+  },
+  "links": [
+    {
+      "label": "Package README",
+      "url": "https://github.com/sebastienros/bouze/blob/main/pkg/liquid/README.md",
+      "kind": "documentation"
+    },
+    {
+      "label": "Source directory",
+      "url": "https://github.com/sebastienros/bouze/tree/main/pkg/liquid",
+      "kind": "source"
+    }
+  ]
+}
