@@ -1,0 +1,82 @@
+namespace douze
+
+/// Compute worker count honoring `-p` (`parallelism == 0` -> auto CPU count) while avoiding thread pool
+/// overhead for very small file batches.
+pub fn effective_workers(parallelism: u64, item_count: u64, min_per_worker: u64) -> u64 needs { std.tasks.Tasks } {
+    if item_count <= min_per_worker {
+        return 1u64
+    }
+    let max_w = if parallelism > 0u64 { parallelism } else { std.tasks.Tasks.width() }
+    if max_w <= 1u64 {
+        return 1u64
+    }
+    let useful = (item_count + min_per_worker - 1u64) / min_per_worker
+    std.num.min(max_w, useful)
+}
+
+/// Choose chunk length for `std.tasks.par_for_chunks_mut`.
+/// When the user explicitly sets `-p N` (`parallelism > 0`), produces `workers` chunks so at most `N` threads
+/// execute concurrently. Otherwise creates ~4 chunks per worker (clamped to `[1, 64]`) for work-stealing balance.
+pub fn par_chunk_len(parallelism: u64, workers: u64, item_count: u64) -> u64 {
+    if item_count == 0u64 || workers <= 1u64 {
+        return std.num.max(1u64, item_count)
+    }
+    if parallelism > 0u64 {
+        std.num.max(1u64, (item_count + workers - 1u64) / workers)
+    } else {
+        let target = item_count / (workers * 4u64)
+        std.num.max(1u64, std.num.min(64u64, target))
+    }
+}
+
+/// Compute `[start, end)` range for worker `wid` of `workers` over `total` items.
+pub fn worker_range(wid: u64, workers: u64, total: u64) -> (u64, u64) {
+    if workers == 0u64 || total == 0u64 {
+        return (0u64, 0u64)
+    }
+    let base = total / workers
+    let rem = total % workers
+    let start = wid * base + std.num.min(wid, rem)
+    let len = base + if wid < rem { 1u64 } else { 0u64 }
+    (start, start + len)
+}
+
+/// Compact out any `VirtualFile` entries whose `path` was cleared to `""` (dropped drafts / `permalink: false`).
+pub fn compact_non_empty_files(move files: Vec<VirtualFile>) -> Vec<VirtualFile> {
+    let out: Vec<VirtualFile> = []
+    for f in move files {
+        if !f.path.is_empty() {
+            out.push(move f)
+        }
+    }
+    out
+}
+
+test "parallel chunk and worker range math covers every index once" {
+    let n: u64 = 103
+    let w: u64 = 4
+    let covered: u64 = 0
+    for wid in 0..w {
+        let (s, e) = worker_range(wid, w, n)
+        assert s == covered
+        assert e >= s
+        covered = e
+    }
+    assert covered == n
+
+    provide { std.tasks.PoolTasks } {
+        let nums: Vec<u64> = []
+        for i in 0..200u64 {
+            nums.push(i)
+        }
+        let cl = par_chunk_len(0u64, 4u64, nums.len())
+        std.tasks.par_for_chunks_mut(mut nums, cl, |_, mut chunk| {
+            for j in 0..chunk.len() {
+                chunk[j] = chunk[j] * 2u64 + 1u64
+            }
+        })
+        for i in 0..200u64 {
+            assert nums[i] == i * 2u64 + 1u64
+        }
+    }
+}

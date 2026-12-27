@@ -1,0 +1,239 @@
+namespace douze
+
+/// Render a LaTeX math expression to MathML using Blood's `math.tex` parser.
+pub fn render_latex_to_mathml(latex: str, display_block: bool) -> str {
+    let doc_res = try { math.tex.parse(latex)? }
+    let .Ok(doc) = doc_res else {
+        let enc = html_encode(latex)
+        return if display_block {
+            "<div class=\"math\"><math display=\"block\"><mtext>$enc</mtext></math></div>"
+        } else {
+            "<math><mtext>$enc</mtext></math>"
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(latex.len() * 4 + 32)
+    if display_block {
+        out.push_str("<div class=\"math\"><math display=\"block\">")
+    } else {
+        out.push_str("<math>")
+    }
+    emit_math_node(doc, doc.root, mut out)
+    if display_block {
+        out.push_str("</math></div>")
+    } else {
+        out.push_str("</math>")
+    }
+    out.to_str() ?? ""
+}
+
+priv fn push_utf8_cp(mut out: std.bytes.Bytes, cp: u32) {
+    if cp == 38u32 { out.push_str("&amp;"); return }
+    if cp == 60u32 { out.push_str("&lt;"); return }
+    if cp == 62u32 { out.push_str("&gt;"); return }
+    if cp < 0x80u32 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+priv fn emit_math_range(doc: math.tex.MathDoc, range: math.tex.NodeRange, mut out: std.bytes.Bytes) {
+    let start = range.start.to_u64()
+    let end = start + range.len.to_u64()
+    for i in start..end {
+        if i < doc.children.len() {
+            emit_math_node(doc, doc.children[i], mut out)
+        }
+    }
+}
+
+priv fn emit_math_node(doc: math.tex.MathDoc, id: math.tex.NodeId, mut out: std.bytes.Bytes) {
+    let idx = id.raw.to_u64()
+    if idx >= doc.nodes.len() {
+        return
+    }
+    match doc.nodes[idx] {
+        .Empty => {}
+        .Glyph { codepoint, kind, .. } => {
+            let is_digit = codepoint >= 48u32 && codepoint <= 57u32
+            let is_op = match kind {
+                .Op | .Bin | .Rel | .Open | .Close | .Punct => true
+                _ => false
+            }
+            if is_digit {
+                out.push_str("<mn>")
+                push_utf8_cp(mut out, codepoint)
+                out.push_str("</mn>")
+            } else if is_op {
+                out.push_str("<mo>")
+                push_utf8_cp(mut out, codepoint)
+                out.push_str("</mo>")
+            } else {
+                out.push_str("<mi>")
+                push_utf8_cp(mut out, codepoint)
+                out.push_str("</mi>")
+            }
+        }
+        .Space { mu } => {
+            if mu > 0i32 {
+                out.push_str("<mspace width=\"0.1667em\"></mspace>")
+            }
+        }
+        .StyleSpace { .. } => {
+            out.push_str("<mspace width=\"0.1667em\"></mspace>")
+        }
+        .Row { items } => {
+            if items.len == 1u32 {
+                emit_math_range(doc, items, mut out)
+            } else {
+                out.push_str("<mrow>")
+                emit_math_range(doc, items, mut out)
+                out.push_str("</mrow>")
+            }
+        }
+        .Group { items, .. } => {
+            out.push_str("<mrow>")
+            emit_math_range(doc, items, mut out)
+            out.push_str("</mrow>")
+        }
+        .TextRun { span } => {
+            let s = span.start.to_u64()
+            let e = std.num.min(s + span.len.to_u64(), doc.text.len())
+            out.push_str("<mtext>")
+            out.push_str(html_encode(doc.text[s..e].clone()))
+            out.push_str("</mtext>")
+        }
+        .Scripts { base, sub, sup, .. } => {
+            match (sub, sup) {
+                (.Some(sb), .Some(sp)) => {
+                    out.push_str("<msubsup>")
+                    emit_math_node(doc, base, mut out)
+                    emit_math_node(doc, sb, mut out)
+                    emit_math_node(doc, sp, mut out)
+                    out.push_str("</msubsup>")
+                }
+                (.Some(sb), .None) => {
+                    out.push_str("<msub>")
+                    emit_math_node(doc, base, mut out)
+                    emit_math_node(doc, sb, mut out)
+                    out.push_str("</msub>")
+                }
+                (.None, .Some(sp)) => {
+                    out.push_str("<msup>")
+                    emit_math_node(doc, base, mut out)
+                    emit_math_node(doc, sp, mut out)
+                    out.push_str("</msup>")
+                }
+                (.None, .None) => emit_math_node(doc, base, mut out)
+            }
+        }
+        .Frac { num, den } => {
+            out.push_str("<mfrac>")
+            emit_math_node(doc, num, mut out)
+            emit_math_node(doc, den, mut out)
+            out.push_str("</mfrac>")
+        }
+        .Binom { num, den } => {
+            out.push_str("<mrow><mo>(</mo><mfrac linethickness=\"0\">")
+            emit_math_node(doc, num, mut out)
+            emit_math_node(doc, den, mut out)
+            out.push_str("</mfrac><mo>)</mo></mrow>")
+        }
+        .ContinuedFrac { num, den, .. } => {
+            out.push_str("<mfrac>")
+            emit_math_node(doc, num, mut out)
+            emit_math_node(doc, den, mut out)
+            out.push_str("</mfrac>")
+        }
+        .Sqrt { degree, body } => {
+            if degree is .Some(deg) {
+                out.push_str("<mroot>")
+                emit_math_node(doc, body, mut out)
+                emit_math_node(doc, deg, mut out)
+                out.push_str("</mroot>")
+            } else {
+                out.push_str("<msqrt>")
+                emit_math_node(doc, body, mut out)
+                out.push_str("</msqrt>")
+            }
+        }
+        .Delimited { left, right, body } => {
+            out.push_str("<mrow>")
+            if left != 0u32 && left != 46u32 {
+                out.push_str("<mo>")
+                push_utf8_cp(mut out, left)
+                out.push_str("</mo>")
+            }
+            emit_math_node(doc, body, mut out)
+            if right != 0u32 && right != 46u32 {
+                out.push_str("<mo>")
+                push_utf8_cp(mut out, right)
+                out.push_str("</mo>")
+            }
+            out.push_str("</mrow>")
+        }
+        .Middle { codepoint } => {
+            out.push_str("<mo>")
+            push_utf8_cp(mut out, codepoint)
+            out.push_str("</mo>")
+        }
+        .SizedDelimiter { codepoint, .. } => {
+            out.push_str("<mo>")
+            push_utf8_cp(mut out, codepoint)
+            out.push_str("</mo>")
+        }
+        .Matrix { rows, cols, cells, .. } => {
+            out.push_str("<mtable>")
+            let r_count = rows.to_u64()
+            let c_count = cols.to_u64()
+            for r in 0..r_count {
+                out.push_str("<mtr>")
+                for c in 0..c_count {
+                    let ci = cells.start.to_u64() + r * c_count + c
+                    out.push_str("<mtd>")
+                    if ci < doc.children.len() {
+                        emit_math_node(doc, doc.children[ci], mut out)
+                    }
+                    out.push_str("</mtd>")
+                }
+                out.push_str("</mtr>")
+            }
+            out.push_str("</mtable>")
+        }
+        .Accent { body, .. } => {
+            out.push_str("<mover>")
+            emit_math_node(doc, body, mut out)
+            out.push_str("<mo>^</mo></mover>")
+        }
+        .Stack { base, annotation, .. } => {
+            out.push_str("<mover>")
+            emit_math_node(doc, base, mut out)
+            emit_math_node(doc, annotation, mut out)
+            out.push_str("</mover>")
+        }
+        .Boxed { body } | .Color { body, .. } | .Negate { body } | .Cancel { body, .. } => {
+            emit_math_node(doc, body, mut out)
+        }
+        .Phantom { body, .. } => {
+            out.push_str("<mphantom>")
+            emit_math_node(doc, body, mut out)
+            out.push_str("</mphantom>")
+        }
+        .ExtensibleArrow { above, .. } => {
+            out.push_str("<mover><mo>→</mo>")
+            emit_math_node(doc, above, mut out)
+            out.push_str("</mover>")
+        }
+        .SetStyle { .. } | .SetColor { .. } => {}
+    }
+}

@@ -1,0 +1,202 @@
+namespace douze
+
+/// Built-in HTTP/1.1 static file server for `douze serve`.
+pub fn run_serve(output_dir: str, host: str, port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Stdio } fails { DouzeError } {
+    let bind_ip = if host == "*" || host == "0.0.0.0" {
+        std.sys.Ipv4Addr.UNSPECIFIED
+    } else if host == "localhost" || host == "127.0.0.1" {
+        std.sys.Ipv4Addr.LOCALHOST
+    } else {
+        try { std.sys.Ipv4Addr.parse(host)? } catch {
+            _ => std.sys.Ipv4Addr.UNSPECIFIED
+        }
+    }
+
+    let addr = std.sys.SocketAddr.V4 { ip: bind_ip, port }
+    let opts = std.sys.ListenOptions {
+        reuse_addr: true,
+        reuse_port: false,
+        backlog: 128,
+        v6_only: .None,
+    }
+    let listener = try { std.sys.Net.listen(addr, opts)? } catch {
+        e => fail err("serve: cannot listen on $host:$port: $e")
+    }
+
+    let display_host = if host == "*" || host == "0.0.0.0" { "localhost" } else { host.clone() }
+    let _ = try { std.sys.Stdio.write_out("Serving $output_dir at http://$display_host:$port/\n")? }
+
+    while true {
+        let conn_res = try { std.sys.Net.accept(listener)? }
+        let .Ok(fd) = conn_res else { continue }
+        handle_http_conn(fd, output_dir)
+        std.sys.Net.close_quiet(move fd)
+    }
+    std.sys.Net.close_quiet(move listener)
+}
+
+priv fn handle_http_conn(fd: std.os.Fd, root: str) needs { std.sys.Net, std.sys.Fs } {
+    let req_buf = std.bytes.Bytes.with_capacity(2048)
+    let _ = try { std.sys.Net.recv_upto(fd, mut req_buf, 8192u64)? }
+    let req_str = req_buf.to_str() ?? ""
+    if req_str.is_empty() { return }
+
+    // Parse request line: `GET /path?query HTTP/1.1`
+    let line_end: Option<u64> = try { req_str.find("\r\n")? }
+    let first_line = match line_end {
+        .Some(p) => req_str[0..p].clone()
+        .None => {
+            let nl: Option<u64> = try { req_str.find("\n")? }
+            match nl { .Some(p) => req_str[0..p].clone(), .None => req_str.clone() }
+        }
+    }
+    let parts = first_line.split(" ")
+    if parts.len() < 2 {
+        send_text_response(fd, 400, "Bad Request", "text/plain; charset=utf-8", "Bad Request", false)
+        return
+    }
+    let method = parts[0]
+    let is_head = method == "HEAD"
+    if method != "GET" && !is_head {
+        send_text_response(fd, 405, "Method Not Allowed", "text/plain; charset=utf-8", "Method Not Allowed", is_head)
+        return
+    }
+
+    let raw_target = parts[1]
+    let q_pos: Option<u64> = try { raw_target.find("?")? }
+    let path_only = match q_pos {
+        .Some(q) => raw_target[0..q].clone()
+        .None => raw_target.clone()
+    }
+    let decoded = url_percent_decode(path_only)
+    let clean = sanitize_url_path(decoded)
+
+    // Map URL path to disk file under `root`
+    let rel = if clean.starts_with("/") { clean[1..clean.len()].clone() } else { clean.clone() }
+    let candidate = if rel.is_empty() { root.clone() } else { std.path.join(root, rel) }
+
+    let st_opt: Option<std.sys.Stat> = try { std.sys.Fs.stat(candidate)? }
+    if st_opt is .Some(st) {
+        if st.kind is .Dir {
+            // Redirect folder without trailing slash to `path/`
+            if !clean.ends_with("/") {
+                let loc = "$clean/"
+                let hdr = "HTTP/1.1 301 Moved Permanently\r\nLocation: $loc\r\nContent-Length: 0\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+                let _ = try { std.sys.Net.send(fd, std.bytes.of_str(hdr))? }
+                return
+            }
+            let idx_path = std.path.join(candidate, "index.html")
+            if serve_disk_file(fd, idx_path, 200, "OK", is_head) {
+                return
+            }
+        } else if st.kind is .File {
+            if serve_disk_file(fd, candidate, 200, "OK", is_head) {
+                return
+            }
+        }
+    }
+
+    // Try custom 404.html at site root or /douze/404.html
+    let nf1 = std.path.join(root, "404.html")
+    if serve_disk_file(fd, nf1, 404, "Not Found", is_head) { return }
+    let nf2 = std.path.join(root, "douze/404.html")
+    if serve_disk_file(fd, nf2, 404, "Not Found", is_head) { return }
+    send_text_response(fd, 404, "Not Found", "text/plain; charset=utf-8", "Not Found", is_head)
+}
+
+priv fn serve_disk_file(fd: std.os.Fd, path: str, status: u32, reason: str, is_head: bool) -> bool needs { std.sys.Net, std.sys.Fs } {
+    let bytes_opt: Option<Vec<u8>> = try { std.sys.Fs.read(path)? }
+    let .Some(body) = bytes_opt else { return false }
+    let ct = serve_content_type(path)
+    let len = body.len()
+    let hdr = "HTTP/1.1 $status $reason\r\nContent-Type: $ct\r\nContent-Length: $len\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+    let _ = try { std.sys.Net.send(fd, std.bytes.of_str(hdr))? }
+    if !is_head && len > 0 {
+        let _ = try { std.sys.Net.send(fd, body.view_of())? }
+    }
+    true
+}
+
+priv fn send_text_response(fd: std.os.Fd, status: u32, reason: str, ct: str, body: str, is_head: bool) needs { std.sys.Net } {
+    let len = body.len()
+    let hdr = "HTTP/1.1 $status $reason\r\nContent-Type: $ct\r\nContent-Length: $len\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+    let _ = try { std.sys.Net.send(fd, std.bytes.of_str(hdr))? }
+    if !is_head && len > 0 {
+        let _ = try { std.sys.Net.send(fd, std.bytes.of_str(body))? }
+    }
+}
+
+priv fn serve_content_type(path: str) -> str {
+    let ext = to_ascii_lower(vpath_ext(path))
+    match ext {
+        ".html" | ".htm" => "text/html; charset=utf-8"
+        ".css" => "text/css; charset=utf-8"
+        ".js" | ".mjs" => "text/javascript; charset=utf-8"
+        ".json" => "application/json; charset=utf-8"
+        ".xml" => "application/xml; charset=utf-8"
+        ".svg" => "image/svg+xml"
+        ".png" => "image/png"
+        ".jpg" | ".jpeg" => "image/jpeg"
+        ".webp" => "image/webp"
+        ".gif" => "image/gif"
+        ".ico" => "image/x-icon"
+        ".woff2" => "font/woff2"
+        ".woff" => "font/woff"
+        ".txt" => "text/plain; charset=utf-8"
+        ".md" => "text/markdown; charset=utf-8"
+        _ => "application/octet-stream"
+    }
+}
+
+priv fn sanitize_url_path(path: str) -> str {
+    let trailing = path.ends_with("/")
+    let segs: Vec<str> = []
+    for part in path.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            let _: Option<str> = try { segs.pop()? }
+            continue
+        }
+        segs.push(part.clone())
+    }
+    if segs.is_empty() { return "/" }
+    let out = std.bytes.Bytes.new()
+    for s in segs {
+        out.push_byte('/')
+        out.push_str(s)
+    }
+    if trailing { out.push_byte('/') }
+    out.to_str() ?? "/"
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') }
+    else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10u8) }
+    else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10u8) }
+    else { .None }
+}
+
+priv fn url_percent_decode(s: str) -> str {
+    if !s.contains("%") { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' && i + 2 < s.len() {
+            if hex_val(s.byte(i + 1)) is .Some(hi) && hex_val(s.byte(i + 2)) is .Some(lo) {
+                out.push_byte((hi << 4u8) | lo)
+                i = i + 3
+                continue
+            }
+        }
+        out.push_byte(b)
+        i = i + 1
+    }
+    out.to_str() ?? s.clone()
+}
+
+test "serve url sanitize and decode" {
+    assert sanitize_url_path("/douze/../douze/guide/") == "/douze/guide/"
+    assert sanitize_url_path("/../../etc/passwd") == "/etc/passwd"
+    assert url_percent_decode("/douze/hello%20world/") == "/douze/hello world/"
+}

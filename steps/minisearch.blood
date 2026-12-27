@@ -1,0 +1,452 @@
+namespace douze
+
+priv struct SearchDoc {
+    pub id: u64,
+    pub url: str,
+    pub title: str,
+    pub heading: str,
+    pub keywords: str,
+    pub text: str,
+    pub code: str,
+}
+
+/// `uses: minisearch`: indexes HTML pages into heading-delimited prose/code sections, writes `index.json`
+/// in Douze's exact MiniSearch schema, and emits `minisearch.js`, `search.js`, and `search.css`.
+pub fn run_minisearch_step(
+    def: StepDefinition,
+    files: Vec<VirtualFile>,
+    scopes: ScopeSet,
+    parallelism: u64,
+) -> StepResult needs { std.tasks.Tasks } fails { DouzeError } {
+    let default_match = GlobSet.parse(["**/*.html"])
+    let match_set = if def.match_globs.is_empty() { default_match } else { GlobSet.parse(def.match_globs) }
+    let out_dir_raw = if def.with_opts.obj_get("output") is .Some(.Str(s)) && !s.is_empty() { s } else { "search" }
+    let out_dir = vpath_dir(out_dir_raw)
+
+    let skip_pats: Vec<str> = []
+    if def.with_opts.obj_get("skip") is .Some(sk) {
+        match sk {
+            .Str(s) => skip_pats.push(s.clone())
+            .List(xs) => {
+                for x in xs {
+                    if x is .Str(s) { skip_pats.push(s.clone()) }
+                }
+            }
+            _ => {}
+        }
+    }
+    let has_skip = !skip_pats.is_empty()
+    let skip_set = GlobSet.parse(skip_pats)
+
+    // Sort matching page indices deterministically by virtual file path (zero VirtualFile cloning!)
+    let page_indices: Vec<(str, u64)> = []
+    for i in 0..files.len() {
+        let f = files[i]
+        if f.is_binary || !match_set.is_match(f.path) { continue }
+        if has_skip && skip_set.is_match(f.path) { continue }
+        if scopes.resolve(f.metadata, "search", .None) == .Some(.Bool(false)) { continue }
+        page_indices.push((f.path.clone(), i))
+    }
+    page_indices.sort_by { a, b => cmp_str(a.0, b.0) }
+
+    let docs: Vec<SearchDoc> = []
+    let next_id: u64 = 0
+    let workers = effective_workers(parallelism, page_indices.len(), 16u64)
+    if workers <= 1u64 {
+        for pair in page_indices {
+            let f = files[pair.1]
+            extract_one_search_file(f, scopes, mut next_id, mut docs)
+        }
+    } else {
+        let per_worker = std.tasks.run_workers(workers, |wid| {
+            let (s, e) = worker_range(wid, workers, page_indices.len())
+            let local_docs: Vec<SearchDoc> = []
+            let local_id: u64 = 0
+            for k in s..e {
+                let f = files[page_indices[k].1]
+                extract_one_search_file(f, scopes, mut local_id, mut local_docs)
+            }
+            move local_docs
+        })
+        for batch in move per_worker {
+            for d in move batch {
+                let assigned = SearchDoc { id: next_id, ..d }
+                next_id = next_id + 1
+                docs.push(move assigned)
+            }
+        }
+    }
+
+    // Write `index.json` matching SearchIndexWriter.cs
+    let jbuf = std.bytes.Bytes.with_capacity(docs.len() * 256 + 512)
+    jbuf.push_str("{\"version\":1,\"options\":{\"fields\":[\"title\",\"heading\",\"keywords\",\"text\",\"code\"],\"storeFields\":[\"url\",\"title\",\"heading\",\"keywords\",\"text\",\"code\"],\"boost\":{\"code\":0.3,\"heading\":4,\"keywords\":4,\"text\":1.5,\"title\":6},\"fuzzy\":0.2},\"documents\":[")
+    for i in 0..docs.len() {
+        let d = docs[i]
+        if i > 0 { jbuf.push_byte(',') }
+        jbuf.push_str("{\"id\":${d.id},\"url\":")
+        write_json_str(d.url, mut jbuf)
+        jbuf.push_str(",\"title\":")
+        write_json_str(d.title, mut jbuf)
+        if !d.heading.is_empty() {
+            jbuf.push_str(",\"heading\":")
+            write_json_str(d.heading, mut jbuf)
+        }
+        if !d.keywords.is_empty() {
+            jbuf.push_str(",\"keywords\":")
+            write_json_str(d.keywords, mut jbuf)
+        }
+        if !d.text.is_empty() {
+            jbuf.push_str(",\"text\":")
+            write_json_str(d.text, mut jbuf)
+        }
+        if !d.code.is_empty() {
+            jbuf.push_str(",\"code\":")
+            write_json_str(d.code, mut jbuf)
+        }
+        jbuf.push_byte('}')
+    }
+    jbuf.push_str("]}")
+
+    let outputs: Vec<VirtualFile> = [
+        VirtualFile.from_text("${out_dir}index.json", "", jbuf.to_str() ?? "{}", Metadata.new(out_dir), .None),
+        VirtualFile.from_text("${out_dir}minisearch.js", "", asset_minisearch_js(), Metadata.new(out_dir), .None),
+        VirtualFile.from_text("${out_dir}search.js", "", asset_search_js(), Metadata.new(out_dir), .None),
+        VirtualFile.from_text("${out_dir}search.css", "", asset_search_css(), Metadata.new(out_dir), .None),
+    ]
+    StepResult.files_only(move outputs)
+}
+
+priv fn extract_one_search_file(f: VirtualFile, scopes: ScopeSet, mut next_id: u64, mut docs: Vec<SearchDoc>) {
+    let base_url = if f.metadata.get_own("url") is .Some(.Str(u)) && !u.is_empty() {
+        normalize_url(u)
+    } else {
+        normalize_url(f.path)
+    }
+    let title = match scopes.resolve(f.metadata, "title", .None) {
+        .Some(.Str(t)) => t.trim()
+        _ => base_url.clone()
+    }
+    let keywords = resolve_search_keywords(f.metadata, scopes)
+    let body_html = extract_search_body(f.text)
+    extract_page_sections(base_url, title, keywords, body_html, mut next_id, mut docs)
+}
+
+priv fn resolve_search_keywords(meta: Metadata, scopes: ScopeSet) -> str {
+    let parts: Vec<str> = []
+    append_search_kw_field(meta, scopes, "description", mut parts)
+    append_search_kw_field(meta, scopes, "keywords", mut parts)
+    append_search_kw_field(meta, scopes, "tags", mut parts)
+    if parts.is_empty() { return "" }
+    let buf = std.bytes.Bytes.new()
+    for i in 0..parts.len() {
+        if i > 0 { buf.push_byte(' ') }
+        buf.push_str(parts[i])
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn append_search_kw_field(meta: Metadata, scopes: ScopeSet, key: str, mut parts: Vec<str>) {
+    let .Some(node) = scopes.resolve(meta, key, .None) else { return }
+    match node {
+        .Str(s) => {
+            let t = s.trim()
+            if !t.is_empty() { parts.push(move t) }
+        }
+        .List(xs) => {
+            for x in xs {
+                if x is .Str(s) {
+                    let t = s.trim()
+                    if !t.is_empty() { parts.push(move t) }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn extract_search_body(html: str) -> str {
+    let marker: Option<u64> = try { html.find("data-search-body")? }
+    if marker is .Some(mp) {
+        let gt: Option<u64> = try { html.find_from(">", mp)? }
+        if gt is .Some(start) {
+            let end_art: Option<u64> = try { html.find_from("</article>", start)? }
+            if end_art is .Some(ea) {
+                return html[start + 1..ea].clone()
+            }
+            let end_main: Option<u64> = try { html.find_from("</main>", start)? }
+            if end_main is .Some(em) {
+                return html[start + 1..em].clone()
+            }
+        }
+    }
+    let main_opt: Option<u64> = try { html.find("<main")? }
+    if main_opt is .Some(mp) {
+        let gt: Option<u64> = try { html.find_from(">", mp)? }
+        let em: Option<u64> = try { html.find_from("</main>", mp)? }
+        if gt is .Some(s) && em is .Some(e) && e > s {
+            return html[s + 1..e].clone()
+        }
+    }
+    let body_opt: Option<u64> = try { html.find("<body")? }
+    if body_opt is .Some(bp) {
+        let gt: Option<u64> = try { html.find_from(">", bp)? }
+        let eb: Option<u64> = try { html.find_from("</body>", bp)? }
+        if gt is .Some(s) && eb is .Some(e) && e > s {
+            return html[s + 1..e].clone()
+        }
+    }
+    // Strip <title>...</title> when scanning full fragment without <body>
+    let title_pos: Option<u64> = try { html.find("<title")? }
+    if title_pos is .Some(tp) {
+        let te: Option<u64> = try { html.find_from("</title>", tp)? }
+        if te is .Some(end_t) {
+            let pre = html[0..tp]
+            let post = html[end_t + 8..html.len()]
+            return "$pre$post"
+        }
+    }
+    html.clone()
+}
+
+priv fn extract_page_sections(
+    base_url: str,
+    title: str,
+    keywords: str,
+    html: str,
+    mut next_id: u64,
+    mut docs: Vec<SearchDoc>,
+) {
+    // Split body on `<h2`, `<h3`, `<h4` headings with hierarchy breadcrumb `"Parent › Child"`
+    let cur_url = base_url.clone()
+    let cur_heading = ""
+    let cur_kw = keywords.clone()
+    let heading_stack: Vec<(u8, str)> = []
+    let seg_start: u64 = 0
+    let i: u64 = 0
+
+    while i < html.len() {
+        let h_opt: Option<u64> = try { html.find_from("<h", i)? }
+        let .Some(hp) = h_opt else { break }
+        if hp + 3 < html.len() && (html.byte(hp + 2) == '2' || html.byte(hp + 2) == '3' || html.byte(hp + 2) == '4') {
+            let ch3 = html.byte(hp + 3)
+            if ch3 == ' ' || ch3 == '>' {
+                let chunk = html[seg_start..hp].clone()
+                push_search_section(cur_url, title, cur_heading, cur_kw, chunk, mut next_id, mut docs)
+
+                let gt: Option<u64> = try { html.find_from(">", hp + 3)? }
+                let .Some(tag_end) = gt else { break }
+                let level = html.byte(hp + 2) - '0'
+                let close_tag = "</h$level>"
+                let ce: Option<u64> = try { html.find_from(close_tag, tag_end + 1)? }
+                let .Some(close_pos) = ce else {
+                    i = tag_end + 1
+                    continue
+                }
+                let attrs = html[hp + 3..tag_end].clone()
+                let hid = extract_html_attr(attrs, "id")
+                let h_inner = html[tag_end + 1..close_pos].clone()
+                let anc_pos: Option<u64> = try { h_inner.find("<a class=\"heading-anchor\"")? }
+                let clean_h = if anc_pos is .Some(ap) { h_inner[0..ap].clone() } else { h_inner }
+                let h_text = collapse_ws(html_decode_basic(strip_html_tags(clean_h)))
+
+                while !heading_stack.is_empty() && heading_stack[heading_stack.len() - 1].0 >= level {
+                    let _: Option<(u8, str)> = try { heading_stack.pop()? }
+                }
+                heading_stack.push((level, h_text))
+                let bread = std.bytes.Bytes.new()
+                for hi in 0..heading_stack.len() {
+                    if hi > 0 { bread.push_str(" › ") }
+                    bread.push_str(heading_stack[hi].1)
+                }
+                cur_heading = bread.to_str() ?? ""
+                cur_url = if hid.is_empty() { base_url.clone() } else { "$base_url#$hid" }
+                cur_kw = ""
+                seg_start = close_pos + close_tag.len()
+                i = seg_start
+                continue
+            }
+        }
+        i = hp + 2
+    }
+
+    let tail = html[seg_start..html.len()].clone()
+    push_search_section(cur_url, title, cur_heading, cur_kw, tail, mut next_id, mut docs)
+}
+
+priv fn push_search_section(
+    url: str,
+    title: str,
+    heading: str,
+    keywords: str,
+    html_chunk: str,
+    mut next_id: u64,
+    mut docs: Vec<SearchDoc>,
+) {
+    let (prose, code) = split_prose_and_code(html_chunk)
+    let p_clean = collapse_ws(html_decode_basic(prose))
+    let c_clean = collapse_ws(html_decode_basic(code))
+    if p_clean.is_empty() && c_clean.is_empty() && heading.is_empty() && keywords.is_empty() {
+        return
+    }
+    docs.push(SearchDoc {
+        id: next_id,
+        url: url.clone(),
+        title: title.clone(),
+        heading: heading.clone(),
+        keywords: keywords.clone(),
+        text: move p_clean,
+        code: move c_clean,
+    })
+    next_id = next_id + 1
+}
+
+priv fn is_search_block_tag(name: str) -> bool {
+    match name {
+        "address" | "article" | "aside" | "blockquote" | "br" | "dd" | "details" | "dialog"
+        | "div" | "dl" | "dt" | "fieldset" | "figcaption" | "figure" | "footer" | "form"
+        | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hgroup" | "hr" | "li"
+        | "main" | "nav" | "ol" | "p" | "pre" | "section" | "summary" | "table" | "tbody"
+        | "td" | "tfoot" | "th" | "thead" | "tr" | "ul" => true
+        _ => false
+    }
+}
+
+priv fn is_search_void_tag(name: str) -> bool {
+    match name {
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "param" | "source" | "track" | "wbr" => true
+        _ => false
+    }
+}
+
+priv fn split_prose_and_code(html: str) -> (str, str) {
+    let prose = std.bytes.Bytes.with_capacity(html.len())
+    let code = std.bytes.Bytes.new()
+    let ignore_depth: u64 = 0
+    let pre_depth: u64 = 0
+    let tag_stack: Vec<(str, bool, bool)> = [] // (tag_name, opened_ignore, opened_pre)
+    let i: u64 = 0
+
+    while i < html.len() {
+        let lt_opt: Option<u64> = try { html.find_from("<", i)? }
+        let .Some(lt) = lt_opt else {
+            if ignore_depth == 0 {
+                if pre_depth > 0 { code.push_str(html[i..html.len()]) }
+                else { prose.push_str(html[i..html.len()]) }
+            }
+            break
+        }
+        if lt > i && ignore_depth == 0 {
+            if pre_depth > 0 { code.push_str(html[i..lt]) }
+            else { prose.push_str(html[i..lt]) }
+        }
+        // HTML comment
+        if lt + 3 < html.len() && html.byte(lt + 1) == '!' && html.byte(lt + 2) == '-' && html.byte(lt + 3) == '-' {
+            let ce: Option<u64> = try { html.find_from("-->", lt + 4)? }
+            i = if ce is .Some(p) { p + 3 } else { html.len() }
+            continue
+        }
+        let gt_opt: Option<u64> = try { html.find_from(">", lt + 1)? }
+        let .Some(gt) = gt_opt else { break }
+
+        if lt + 1 < html.len() && html.byte(lt + 1) == '/' {
+            // Closing tag
+            let tname = to_ascii_lower(html[lt + 2..gt].trim())
+            if is_search_block_tag(tname) && ignore_depth == 0 {
+                if pre_depth > 0 { code.push_byte(' ') }
+                else { prose.push_byte(' ') }
+            }
+            // Pop matching tag from stack
+            let pop_idx: Option<u64> = .None
+            let k = tag_stack.len()
+            while k > 0 {
+                k = k - 1
+                if tag_stack[k].0 == tname {
+                    pop_idx = .Some(k)
+                    break
+                }
+            }
+            if pop_idx is .Some(pi) {
+                while tag_stack.len() > pi {
+                    let top_opt: Option<(str, bool, bool)> = try { tag_stack.pop()? }
+                    if top_opt is .Some(top) {
+                        if top.1 && ignore_depth > 0 { ignore_depth = ignore_depth - 1 }
+                        if top.2 && pre_depth > 0 { pre_depth = pre_depth - 1 }
+                    }
+                }
+            }
+            i = gt + 1
+            continue
+        }
+
+        if lt + 1 < html.len() && (html.byte(lt + 1) == '!' || html.byte(lt + 1) == '?') {
+            i = gt + 1
+            continue
+        }
+
+        // Opening tag
+        let raw_inner = html[lt + 1..gt].trim()
+        let self_closing = raw_inner.ends_with("/")
+        if self_closing {
+            raw_inner = raw_inner[0..raw_inner.len() - 1].trim()
+        }
+        let sp: u64 = 0
+        while sp < raw_inner.len() && raw_inner.byte(sp) != ' ' && raw_inner.byte(sp) != '\t' && raw_inner.byte(sp) != '\n' && raw_inner.byte(sp) != '\r' {
+            sp = sp + 1
+        }
+        let tname = to_ascii_lower(raw_inner[0..sp].clone())
+        let attrs = if sp < raw_inner.len() { raw_inner[sp..raw_inner.len()].clone() } else { "" }
+
+        if is_search_block_tag(tname) && ignore_depth == 0 {
+            if pre_depth > 0 { code.push_byte(' ') }
+            else { prose.push_byte(' ') }
+        }
+
+        let is_void = self_closing || is_search_void_tag(tname)
+        if !is_void {
+            let cls = extract_html_attr(attrs, "class")
+            let is_hidden_diagram_pre = tname == "pre" && attrs.contains("hidden")
+            let should_ignore = tname == "script"
+                || tname == "style"
+                || tname == "noscript"
+                || tname == "template"
+                || tname == "svg"
+                || tname == "canvas"
+                || tname == "iframe"
+                || tname == "button"
+                || tname == "select"
+                || tname == "textarea"
+                || tname == "h1"
+                || attrs.contains("data-search-ignore")
+                || attrs.contains("aria-hidden=\"true\"")
+                || (!is_hidden_diagram_pre && (attrs.contains(" hidden") || attrs.ends_with("hidden")))
+                || cls.contains("sr-only")
+                || cls.contains("heading-anchor")
+            let is_pre = tname == "pre"
+            if should_ignore { ignore_depth = ignore_depth + 1 }
+            if is_pre { pre_depth = pre_depth + 1 }
+            tag_stack.push((tname, should_ignore, is_pre))
+        }
+
+        i = gt + 1
+    }
+    (prose.to_str() ?? "", code.to_str() ?? "")
+}
+
+priv fn collapse_ws(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let prev_space = true
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            if !prev_space {
+                out.push_byte(' ')
+                prev_space = true
+            }
+        } else {
+            out.push_byte(b)
+            prev_space = false
+        }
+    }
+    let res = out.to_str() ?? ""
+    res.trim()
+}

@@ -1,0 +1,133 @@
+namespace douze
+
+/// `uses: frontmatter`: parses YAML (`---`) or TOML (`+++`) front matter into file metadata,
+/// sets `page.date` from file mtime, enforces `with.require`, and drops drafts/future posts unless `--drafts`.
+pub fn run_frontmatter_step(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+    scopes: ScopeSet,
+    ctx: BuildContext,
+) -> StepResult needs { std.tasks.Tasks } fails { DouzeError } {
+    let default_match = GlobSet.parse(["**/*.{md,html,liquid}"])
+    let match_set = if def.match_globs.is_empty() { default_match } else { GlobSet.parse(def.match_globs) }
+
+    let required_keys: Vec<str> = []
+    if def.with_opts.obj_get("require") is .Some(req) {
+        match req {
+            .Str(s) => required_keys.push(s.clone())
+            .List(xs) => {
+                for x in xs {
+                    if x is .Str(s) { required_keys.push(s.clone()) }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let any_dropped = std.sync.Atomic.new(false)
+    let workers = effective_workers(ctx.parallelism, files.len(), 16u64)
+    if workers <= 1u64 {
+        let local_drop = false
+        for i in 0..files.len() {
+            process_frontmatter_file(mut files[i], match_set, required_keys, scopes, ctx, mut local_drop)?
+        }
+        if local_drop { any_dropped.store(true, .Relaxed) }
+    } else {
+        let cl = par_chunk_len(ctx.parallelism, workers, files.len())
+        let failed = std.sync.Atomic.new(false)
+        let first_err: std.sync.Mutex<Option<(u64, str)>> = std.sync.Mutex.new(.None)
+        std.tasks.par_for_chunks_mut(mut files, cl, |chunk_idx, mut chunk| {
+            let base = chunk_idx * cl
+            let local_drop = false
+            for j in 0..chunk.len() {
+                if failed.load(.Relaxed) {
+                    return
+                }
+                let r = try { process_frontmatter_file(mut chunk[j], match_set, required_keys, scopes, ctx, mut local_drop)? }
+                if r is .Err(e) {
+                    failed.store(true, .Relaxed)
+                    let global_i = base + j
+                    first_err.with(|mut slot| {
+                        match slot {
+                            .None => { slot = .Some((global_i, e.msg.clone())) }
+                            .Some((prev_i, _)) => {
+                                if global_i < prev_i {
+                                    slot = .Some((global_i, e.msg.clone()))
+                                }
+                            }
+                        }
+                    })
+                    return
+                }
+            }
+            if local_drop { any_dropped.store(true, .Relaxed) }
+        })
+        if first_err.into_inner() is .Some((_, msg)) {
+            fail err(msg)
+        }
+    }
+
+    if any_dropped.load(.Relaxed) {
+        files = compact_non_empty_files(move files)
+    }
+
+    StepResult.files_only(move files)
+}
+
+priv fn process_frontmatter_file(
+    mut f: VirtualFile,
+    match_set: GlobSet,
+    required_keys: Vec<str>,
+    scopes: ScopeSet,
+    ctx: BuildContext,
+    mut dropped: bool,
+) fails { DouzeError } {
+    if f.is_binary || !match_set.is_match(f.path) {
+        return
+    }
+    let fm = try { split_frontmatter(f.text)? } catch {
+        e => fail err("frontmatter: ${f.path}: ${e.msg}")
+    }
+    if f.mtime is .Some(dt) {
+        let page_obj = match f.metadata.get_own("page") {
+            .Some(existing) if existing is .Obj(_) => move existing
+            _ => Node.empty_obj()
+        }
+        page_obj.obj_set("date", .Date(dt))
+        f.metadata.set("page", move page_obj)
+    }
+    if fm.has_frontmatter {
+        node_merge_into(mut f.metadata.own, fm.data)
+    }
+
+    // Check draft & future date
+    let is_draft = scopes.resolve(f.metadata, "draft", .None) == .Some(.Bool(true))
+    let is_future_allowed = scopes.resolve(f.metadata, "future", .None) == .Some(.Bool(true))
+    let is_future = false
+    if f.metadata.get_own("date") is .Some(dv) {
+        if dv.as_date() is .Some(dt) && dt.unix_sec > ctx.build_date.unix_sec {
+            is_future = true
+        }
+    }
+    if (is_draft || (is_future && !is_future_allowed)) && !ctx.drafts {
+        f.path = ""
+        f.text = ""
+        dropped = true
+        return
+    }
+
+    // Enforce `with.require`
+    for rk in required_keys {
+        let found = scopes.resolve(f.metadata, rk, .None)
+        let missing = match found {
+            .None => true
+            .Some(.Null) => true
+            _ => false
+        }
+        if missing {
+            fail err("frontmatter: ${f.path}: required key '$rk' is missing")
+        }
+    }
+
+    f.text = move fm.body
+}

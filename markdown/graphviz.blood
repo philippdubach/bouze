@@ -1,0 +1,193 @@
+namespace douze
+
+priv struct DotNode {
+    pub id: str,
+    pub label: str,
+}
+
+priv struct DotEdge {
+    pub from: str,
+    pub to: str,
+    pub label: str,
+}
+
+/// Pure-Blood Graphviz DOT parser & SVG renderer for `dot` / `graphviz` fenced blocks.
+pub fn render_graphviz_svg(src: str, title: str) -> str {
+    let nodes: Vec<DotNode> = []
+    let node_idx: Map<str, u64> = Map.new()
+    let edges: Vec<DotEdge> = []
+    let is_lr = src.contains("rankdir=LR") || src.contains("rankdir = LR") || src.contains("rankdir=\"LR\"")
+
+    // Simple statement scanner over DOT source
+    let lines = src.lines()
+    for raw_line in lines {
+        let line = strip_dot_comment(raw_line).trim()
+        if line.is_empty() || line.starts_with("digraph") || line.starts_with("graph ") || line == "{" || line == "}" {
+            continue
+        }
+        if line.starts_with("rankdir") || line.starts_with("node ") || line.starts_with("edge ") || line.starts_with("graph[") || line.starts_with("node[") || line.starts_with("edge[") || line.starts_with("subgraph") {
+            continue
+        }
+        let clean = if line.ends_with(";") { line[0..line.len() - 1].trim() } else { line.clone() }
+        // Check for edge (`->` or `--`)
+        let arrow = if clean.contains("->") { "->" } else if clean.contains("--") { "--" } else { "" }
+        if !arrow.is_empty() {
+            let (body, label) = split_dot_attrs(clean)
+            let parts = body.split(arrow)
+            for p_i in 0..parts.len() {
+                let n = unquote_dot(parts[p_i].trim())
+                if !n.is_empty() {
+                    ensure_dot_node(n, n, mut nodes, mut node_idx)
+                    if p_i > 0 {
+                        let prev = unquote_dot(parts[p_i - 1].trim())
+                        if !prev.is_empty() {
+                            edges.push(DotEdge { from: prev, to: n, label: label.clone() })
+                        }
+                    }
+                }
+            }
+        } else {
+            let (body, label) = split_dot_attrs(clean)
+            let nid = unquote_dot(body.trim())
+            if !nid.is_empty() && !nid.contains("=") {
+                let lbl = if label.is_empty() { nid.clone() } else { label }
+                ensure_dot_node(nid, lbl, mut nodes, mut node_idx)
+            }
+        }
+    }
+
+    if nodes.is_empty() {
+        return "<svg role=\"img\" width=\"200\" height=\"60\" viewBox=\"0 0 200 60\"></svg>"
+    }
+
+    // Compute topological ranks (BFS from sources)
+    let n = nodes.len()
+    let ranks: Vec<u64> = Vec.filled(n, 0u64)
+    for _ in 0..n {
+        for e in edges {
+            if node_idx.lookup(e.from) is .Some(u) && node_idx.lookup(e.to) is .Some(v) {
+                if ranks[v] <= ranks[u] && u != v {
+                    ranks[v] = ranks[u] + 1
+                }
+            }
+        }
+    }
+
+    let max_rank: u64 = 0
+    for r in ranks {
+        if r > max_rank { max_rank = r }
+    }
+    let layer_counts: Vec<u64> = Vec.filled(max_rank + 1, 0u64)
+    let pos_in_layer: Vec<u64> = Vec.filled(n, 0u64)
+    for i in 0..n {
+        let r = ranks[i]
+        pos_in_layer[i] = layer_counts[r]
+        layer_counts[r] = layer_counts[r] + 1
+    }
+
+    let node_w: u64 = 120
+    let node_h: u64 = 38
+    let gap_x: u64 = 48
+    let gap_y: u64 = 36
+    let pad: u64 = 24
+
+    let xs: Vec<u64> = Vec.filled(n, 0u64)
+    let ys: Vec<u64> = Vec.filled(n, 0u64)
+    let max_x: u64 = 0
+    let max_y: u64 = 0
+
+    for i in 0..n {
+        let r = ranks[i]
+        let p = pos_in_layer[i]
+        let x = if is_lr { pad + r * (node_w + gap_x) } else { pad + p * (node_w + gap_x) }
+        let y = if is_lr { pad + p * (node_h + gap_y) } else { pad + r * (node_h + gap_y) }
+        xs[i] = x
+        ys[i] = y
+        if x + node_w + pad > max_x { max_x = x + node_w + pad }
+        if y + node_h + pad > max_y { max_y = y + node_h + pad }
+    }
+
+    let out = std.bytes.Bytes.with_capacity(1024)
+    let aria = if title.is_empty() { "Graphviz diagram" } else { title.clone() }
+    out.push_str("<svg role=\"img\" aria-label=\"${html_encode(aria)}\" width=\"$max_x\" height=\"$max_y\" viewBox=\"0 0 $max_x $max_y\" font-family=\"Helvetica, Arial, sans-serif\">")
+    out.push_str("<defs><marker id=\"dot-arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"currentColor\"/></marker></defs>")
+
+    // Draw edges
+    for e in edges {
+        if node_idx.lookup(e.from) is .Some(u) && node_idx.lookup(e.to) is .Some(v) {
+            let x1 = if is_lr { xs[u] + node_w } else { xs[u] + node_w / 2 }
+            let y1 = if is_lr { ys[u] + node_h / 2 } else { ys[u] + node_h }
+            let x2 = if is_lr { xs[v] } else { xs[v] + node_w / 2 }
+            let y2 = if is_lr { ys[v] + node_h / 2 } else { ys[v] }
+            out.push_str("<line x1=\"$x1\" y1=\"$y1\" x2=\"$x2\" y2=\"$y2\" stroke=\"currentColor\" stroke-width=\"1.5\" marker-end=\"url(#dot-arrow)\"/>")
+            if !e.label.is_empty() {
+                let mx = (x1 + x2) / 2
+                let my = (y1 + y2) / 2 - 6
+                out.push_str("<text x=\"$mx\" y=\"$my\" text-anchor=\"middle\" font-size=\"11\" fill=\"currentColor\">${html_encode(e.label)}</text>")
+            }
+        }
+    }
+
+    // Draw nodes
+    for i in 0..n {
+        let x = xs[i]
+        let y = ys[i]
+        let tx = x + node_w / 2
+        let ty = y + node_h / 2 + 4
+        out.push_str("<rect x=\"$x\" y=\"$y\" width=\"$node_w\" height=\"$node_h\" rx=\"6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/>")
+        out.push_str("<text x=\"$tx\" y=\"$ty\" text-anchor=\"middle\" font-size=\"13\" fill=\"currentColor\">${html_encode(nodes[i].label)}</text>")
+    }
+
+    out.push_str("</svg>")
+    out.to_str() ?? ""
+}
+
+priv fn ensure_dot_node(id: str, label: str, mut nodes: Vec<DotNode>, mut idx_map: Map<str, u64>) {
+    if idx_map.lookup(id) is .Some(idx) {
+        if label != id {
+            nodes[idx].label = label.clone()
+        }
+    } else {
+        let idx = nodes.len()
+        idx_map.insert(id.clone(), idx)
+        nodes.push(DotNode { id: id.clone(), label: label.clone() })
+    }
+}
+
+priv fn strip_dot_comment(s: str) -> str {
+    let idx: Option<u64> = try { s.find("//")? }
+    if idx is .Some(pos) { s[0..pos].clone() } else { s.clone() }
+}
+
+priv fn split_dot_attrs(s: str) -> (str, str) {
+    let b_open: Option<u64> = try { s.find("[")? }
+    let .Some(bi) = b_open else { return (s.clone(), "") }
+    let body = s[0..bi].clone()
+    let attr_str = s[bi..s.len()]
+    let lbl = ""
+    let lpos: Option<u64> = try { attr_str.find("label=")? }
+    if lpos is .Some(lp) {
+        let rest = attr_str[lp + 6..attr_str.len()].trim()
+        if rest.starts_with("\"") {
+            let end_q: Option<u64> = try { rest.find_from("\"", 1)? }
+            if end_q is .Some(eq) {
+                lbl = rest[1..eq].clone()
+            }
+        } else {
+            let end: u64 = 0
+            while end < rest.len() && rest.byte(end) != ',' && rest.byte(end) != ']' && rest.byte(end) != ' ' {
+                end = end + 1
+            }
+            lbl = rest[0..end].clone()
+        }
+    }
+    (body, lbl)
+}
+
+priv fn unquote_dot(s: str) -> str {
+    if s.len() >= 2 && s.byte(0) == '"' && s.byte(s.len() - 1) == '"' {
+        s[1..s.len() - 1].clone()
+    } else {
+        s.clone()
+    }
+}

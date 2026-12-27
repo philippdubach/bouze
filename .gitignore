@@ -1,0 +1,11 @@
+.blood/
+_site/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/douze
+/bouze

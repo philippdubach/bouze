@@ -1,0 +1,219 @@
+namespace douze
+
+pub struct FeedAuthor {
+    pub name: str,
+    pub url: str,
+}
+
+pub struct FeedEntry {
+    pub id: str,
+    pub url: str,
+    pub title: str,
+    pub date: DateTimeOffset,
+    pub updated: DateTimeOffset,
+    pub summary: str,
+    pub content: str,
+    pub authors: Vec<FeedAuthor>,
+    pub categories: Vec<str>,
+}
+
+pub struct Feed {
+    pub title: str,
+    pub description: str,
+    pub url: str,
+    pub feed_url: str,
+    pub language: str,
+    pub authors: Vec<FeedAuthor>,
+    pub entries: Vec<FeedEntry>,
+}
+
+pub fn xml_escape_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    xml.escape_text(mut out, s)
+    out.to_str() ?? ""
+}
+
+pub fn xml_escape_attr_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    xml.escape_attr(mut out, s)
+    out.to_str() ?? ""
+}
+
+priv fn push_xml_elem(mut out: std.bytes.Bytes, indent: str, tag: str, val: str) {
+    if val.is_empty() {
+        return
+    }
+    out.push_str(indent)
+    out.push_byte('<')
+    out.push_str(tag)
+    out.push_byte('>')
+    xml.escape_text(mut out, val)
+    out.push_str("</")
+    out.push_str(tag)
+    out.push_str(">\n")
+}
+
+/// Write RSS 2.0 XML matching `Douze/Feeds/FeedWriter.cs`.
+pub fn write_rss(feed: Feed) -> str {
+    let out = std.bytes.Bytes.with_capacity(1024)
+    out.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+    out.push_str("<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n")
+    out.push_str("  <channel>\n")
+    push_xml_elem(mut out, "    ", "title", feed.title)
+    push_xml_elem(mut out, "    ", "link", feed.url)
+    let desc = if feed.description.is_empty() { feed.title.clone() } else { feed.description.clone() }
+    push_xml_elem(mut out, "    ", "description", desc)
+    push_xml_elem(mut out, "    ", "language", feed.language)
+
+    if !feed.entries.is_empty() {
+        let max_dt = feed.entries[0].updated
+        for i in 1..feed.entries.len() {
+            if feed.entries[i].updated.unix_sec > max_dt.unix_sec {
+                max_dt = feed.entries[i].updated
+            }
+        }
+        push_xml_elem(mut out, "    ", "lastBuildDate", max_dt.format_rfc822())
+    }
+
+    out.push_str("    <atom:link href=\"")
+    xml.escape_attr(mut out, feed.feed_url)
+    out.push_str("\" rel=\"self\" type=\"application/rss+xml\" />\n")
+
+    for entry in feed.entries {
+        out.push_str("    <item>\n")
+        push_xml_elem(mut out, "      ", "title", entry.title)
+        push_xml_elem(mut out, "      ", "link", entry.url)
+        out.push_str("      <guid")
+        if entry.id != entry.url {
+            out.push_str(" isPermaLink=\"false\"")
+        }
+        out.push_byte('>')
+        xml.escape_text(mut out, entry.id)
+        out.push_str("</guid>\n")
+        push_xml_elem(mut out, "      ", "pubDate", entry.date.format_rfc822())
+        for author in entry.authors {
+            push_xml_elem(mut out, "      ", "dc:creator", author.name)
+        }
+        for cat in entry.categories {
+            push_xml_elem(mut out, "      ", "category", cat)
+        }
+        push_xml_elem(mut out, "      ", "description", entry.summary)
+        push_xml_elem(mut out, "      ", "content:encoded", entry.content)
+        out.push_str("    </item>\n")
+    }
+
+    out.push_str("  </channel>\n")
+    out.push_str("</rss>\n")
+    out.to_str() ?? ""
+}
+
+/// Write Atom 1.0 XML matching `Douze/Feeds/FeedWriter.cs`.
+pub fn write_atom(feed: Feed) -> str {
+    let out = std.bytes.Bytes.with_capacity(1024)
+    out.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+    out.push_str("<feed xmlns=\"http://www.w3.org/2005/Atom\"")
+    if !feed.language.is_empty() {
+        out.push_str(" xml:lang=\"")
+        xml.escape_attr(mut out, feed.language)
+        out.push_byte('"')
+    }
+    out.push_str(">\n")
+    push_xml_elem(mut out, "  ", "title", feed.title)
+    push_xml_elem(mut out, "  ", "subtitle", feed.description)
+    push_xml_elem(mut out, "  ", "id", feed.feed_url)
+    let updated_dt = if !feed.entries.is_empty() {
+        let max_dt = feed.entries[0].updated
+        for i in 1..feed.entries.len() {
+            if feed.entries[i].updated.unix_sec > max_dt.unix_sec {
+                max_dt = feed.entries[i].updated
+            }
+        }
+        max_dt
+    } else {
+        DateTimeOffset.from_unix(0i64, 0i32)
+    }
+    push_xml_elem(mut out, "  ", "updated", updated_dt.format_rfc3339())
+    out.push_str("  <link rel=\"self\" type=\"application/atom+xml\" href=\"")
+    xml.escape_attr(mut out, feed.feed_url)
+    out.push_str("\" />\n")
+    out.push_str("  <link rel=\"alternate\" type=\"text/html\" href=\"")
+    xml.escape_attr(mut out, feed.url)
+    out.push_str("\" />\n")
+    for author in feed.authors {
+        out.push_str("  <author>\n")
+        push_xml_elem(mut out, "    ", "name", author.name)
+        push_xml_elem(mut out, "    ", "uri", author.url)
+        out.push_str("  </author>\n")
+    }
+    for entry in feed.entries {
+        out.push_str("  <entry>\n")
+        push_xml_elem(mut out, "    ", "title", entry.title)
+        push_xml_elem(mut out, "    ", "id", entry.id)
+        out.push_str("    <link rel=\"alternate\" type=\"text/html\" href=\"")
+        xml.escape_attr(mut out, entry.url)
+        out.push_str("\" />\n")
+        push_xml_elem(mut out, "    ", "published", entry.date.format_rfc3339())
+        push_xml_elem(mut out, "    ", "updated", entry.updated.format_rfc3339())
+        for author in entry.authors {
+            out.push_str("    <author>\n")
+            push_xml_elem(mut out, "      ", "name", author.name)
+            push_xml_elem(mut out, "      ", "uri", author.url)
+            out.push_str("    </author>\n")
+        }
+        for cat in entry.categories {
+            out.push_str("    <category term=\"")
+            xml.escape_attr(mut out, cat)
+            out.push_str("\" />\n")
+        }
+        if !entry.summary.is_empty() {
+            out.push_str("    <summary type=\"html\">")
+            xml.escape_text(mut out, entry.summary)
+            out.push_str("</summary>\n")
+        }
+        if !entry.content.is_empty() {
+            out.push_str("    <content type=\"html\">")
+            xml.escape_text(mut out, entry.content)
+            out.push_str("</content>\n")
+        }
+        out.push_str("  </entry>\n")
+    }
+    out.push_str("</feed>\n")
+    out.to_str() ?? ""
+}
+
+/// Write JSON Feed 1.1 matching `Douze/Feeds/FeedWriter.cs`.
+pub fn write_json_feed(feed: Feed) -> str {
+    let root = Node.empty_obj()
+    root.obj_set("version", .Str("https://jsonfeed.org/version/1.1"))
+    root.obj_set("title", .Str(feed.title.clone()))
+    if !feed.url.is_empty() { root.obj_set("home_page_url", .Str(feed.url.clone())) }
+    root.obj_set("feed_url", .Str(feed.feed_url.clone()))
+    if !feed.description.is_empty() { root.obj_set("description", .Str(feed.description.clone())) }
+    if !feed.language.is_empty() { root.obj_set("language", .Str(feed.language.clone())) }
+    let items: Vec<Node> = []
+    for entry in feed.entries {
+        let obj = Node.empty_obj()
+        obj.obj_set("id", .Str(entry.id.clone()))
+        obj.obj_set("url", .Str(entry.url.clone()))
+        obj.obj_set("title", .Str(entry.title.clone()))
+        if !entry.content.is_empty() {
+            obj.obj_set("content_html", .Str(entry.content.clone()))
+        } else if !entry.summary.is_empty() {
+            obj.obj_set("content_html", .Str(entry.summary.clone()))
+        } else {
+            obj.obj_set("content_text", .Str(entry.title.clone()))
+        }
+        obj.obj_set("date_published", .Str(entry.date.format_rfc3339()))
+        obj.obj_set("date_modified", .Str(entry.updated.format_rfc3339()))
+        if !entry.categories.is_empty() {
+            let tags: Vec<Node> = []
+            for c in entry.categories { tags.push(.Str(c.clone())) }
+            obj.obj_set("tags", .List(move tags))
+        }
+        items.push(move obj)
+    }
+    root.obj_set("items", .List(move items))
+    let raw = root.to_json()
+    let pretty = try { std.json.format_pretty(raw)? } catch { _ => raw }
+    "$pretty\n"
+}

@@ -1,0 +1,336 @@
+namespace douze
+
+priv struct FoundHeading {
+    pub depth: u8,
+    pub tag_start: u64,
+    pub tag_end: u64,   // index of `>` of opening `<hN ...>`
+    pub close_start: u64, // index of `</hN>`
+    pub text: str,
+    pub existing_id: str,
+}
+
+/// GitHub-style heading slugger matching `Douze/Markdown/Slugger.cs`.
+pub fn heading_slug(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for ch in text.chars() {
+        if ch < 128u32 {
+            let b = ch.to_u8()
+            if b == ' ' {
+                out.push_byte('-')
+            } else if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' {
+                out.push_byte(b)
+            } else if b >= 'A' && b <= 'Z' {
+                out.push_byte(b + 32u8)
+            }
+        } else {
+            // Keep non-ASCII letters (UTF-8 encode)
+            if ch < 0x800u32 {
+                out.push_byte((0xC0u32 | (ch >> 6u32)).to_u8())
+                out.push_byte((0x80u32 | (ch & 0x3Fu32)).to_u8())
+            } else if ch < 0x10000u32 {
+                out.push_byte((0xE0u32 | (ch >> 12u32)).to_u8())
+                out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3Fu32)).to_u8())
+                out.push_byte((0x80u32 | (ch & 0x3Fu32)).to_u8())
+            } else {
+                out.push_byte((0xF0u32 | (ch >> 18u32)).to_u8())
+                out.push_byte((0x80u32 | ((ch >> 12u32) & 0x3Fu32)).to_u8())
+                out.push_byte((0x80u32 | ((ch >> 6u32) & 0x3Fu32)).to_u8())
+                out.push_byte((0x80u32 | (ch & 0x3Fu32)).to_u8())
+            }
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// `uses: headings`: assigns GitHub-style IDs to every `<h1>..<h6>`, appends anchor links if `with.anchors: true`,
+/// and sets `headings`, `toc` (nested tree for `with.levels`, default `[2, 3]`), and `page.heading`.
+pub fn run_headings_step(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+) -> StepResult needs { std.tasks.Tasks } fails { DouzeError } {
+    run_headings_step_par(def, move files, 0u64)?
+}
+
+pub fn run_headings_step_par(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+    parallelism: u64,
+) -> StepResult needs { std.tasks.Tasks } fails { DouzeError } {
+    let default_match = GlobSet.parse(["**/*.html"])
+    let match_set = if def.match_globs.is_empty() { default_match } else { GlobSet.parse(def.match_globs) }
+
+    let anchors = def.with_opts.obj_get("anchors") == .Some(.Bool(true))
+    let anchor_class = if def.with_opts.obj_get("anchor-class") is .Some(.Str(s)) && !s.is_empty() { s } else { "heading-anchor" }
+    let anchor_label = if def.with_opts.obj_get("anchor-label") is .Some(.Str(s)) && !s.is_empty() { s } else { "Link to this heading" }
+    let anchor_html = if def.with_opts.obj_get("anchor-html") is .Some(.Str(s)) && !s.is_empty() { s } else { "#" }
+
+    let level_mask: u8 = 0u8
+    if def.with_opts.obj_get("levels") is .Some(lv) {
+        match lv {
+            .List(xs) => {
+                for x in xs {
+                    if x.as_i64() is .Some(n) && n >= 1i64 && n <= 6i64 {
+                        level_mask = level_mask | (1u8 << n.to_u8())
+                    }
+                }
+            }
+            other => {
+                if other.as_i64() is .Some(n) && n >= 1i64 && n <= 6i64 {
+                    level_mask = level_mask | (1u8 << n.to_u8())
+                }
+            }
+        }
+    } else {
+        // Default: levels [2, 3]
+        level_mask = (1u8 << 2u8) | (1u8 << 3u8)
+    }
+
+    let workers = effective_workers(parallelism, files.len(), 16u64)
+    if workers <= 1u64 {
+        for i in 0..files.len() {
+            process_headings_file(mut files[i], match_set, anchors, anchor_class, anchor_label, anchor_html, level_mask)
+        }
+    } else {
+        let cl = par_chunk_len(parallelism, workers, files.len())
+        std.tasks.par_for_chunks_mut(mut files, cl, |_, mut chunk| {
+            for j in 0..chunk.len() {
+                process_headings_file(mut chunk[j], match_set, anchors, anchor_class, anchor_label, anchor_html, level_mask)
+            }
+        })
+    }
+
+    StepResult.files_only(move files)
+}
+
+priv fn process_headings_file(
+    mut f: VirtualFile,
+    match_set: GlobSet,
+    anchors: bool,
+    anchor_class: str,
+    anchor_label: str,
+    anchor_html: str,
+    level_mask: u8,
+) {
+    if f.is_binary || !match_set.is_match(f.path) {
+        return
+    }
+    let headings = scan_html_headings(f.text)
+    if headings.is_empty() {
+        return
+    }
+
+    // Reserve existing IDs first
+    let counts: Map<str, u64> = Map.new()
+    for h in headings {
+        if !h.existing_id.is_empty() && !counts.contains(h.existing_id) {
+            counts.insert(h.existing_id.clone(), 0u64)
+        }
+    }
+
+    let ids: Vec<str> = []
+    let first_h1 = ""
+    for h in headings {
+        if !h.existing_id.is_empty() {
+            ids.push(h.existing_id.clone())
+        } else {
+            let base = heading_slug(h.text)
+            if base.is_empty() { base = "heading" }
+            let candidate = base.clone()
+            while counts.contains(candidate) {
+                let c = (counts.lookup(base) ?? 0u64) + 1u64
+                counts.insert(base.clone(), c)
+                candidate = "$base-$c"
+            }
+            counts.insert(candidate.clone(), 0u64)
+            ids.push(move candidate)
+        }
+        if first_h1.is_empty() && h.depth == 1u8 {
+            first_h1 = h.text.clone()
+        }
+    }
+
+    // Rewrite HTML in a single forward pass
+    let rewritten = std.bytes.Bytes.with_capacity(f.text.len() + headings.len() * 96)
+    let cursor: u64 = 0
+    for i in 0..headings.len() {
+        let h = headings[i]
+        let id = ids[i]
+        // Copy up to end of opening tag `>`
+        if h.existing_id.is_empty() {
+            rewritten.push_str(f.text[cursor..h.tag_end])
+            rewritten.push_str(" id=\"")
+            push_html_encoded(mut rewritten, id)
+            rewritten.push_str("\">")
+        } else {
+            rewritten.push_str(f.text[cursor..h.tag_end + 1])
+        }
+        // Copy inner heading HTML up to `</hN>`
+        rewritten.push_str(f.text[h.tag_end + 1..h.close_start])
+        if anchors {
+            let lbl = anchor_label.replace("{text}", h.text)
+            rewritten.push_str("<a class=\"")
+            push_html_encoded(mut rewritten, anchor_class)
+            rewritten.push_str("\" href=\"#")
+            push_html_encoded(mut rewritten, id)
+            rewritten.push_str("\"><span aria-hidden=\"true\">")
+            rewritten.push_str(anchor_html)
+            rewritten.push_str("</span><span class=\"sr-only\">")
+            push_html_encoded(mut rewritten, lbl)
+            rewritten.push_str("</span></a>")
+        }
+        cursor = h.close_start
+    }
+    rewritten.push_str(f.text[cursor..f.text.len()])
+
+    // Build `headings` and `toc` metadata
+    let all_nodes: Vec<Node> = []
+    for i in 0..headings.len() {
+        all_nodes.push(Node.Obj([
+            NodeEntry { key: "depth", value: .Int(headings[i].depth.to_i64()) },
+            NodeEntry { key: "text", value: .Str(headings[i].text.clone()) },
+            NodeEntry { key: "id", value: .Str(ids[i].clone()) },
+        ]))
+    }
+    let toc_node = build_toc_tree(headings, ids, level_mask)
+
+    f.metadata.set("headings", .List(move all_nodes))
+    f.metadata.set("toc", move toc_node)
+    if !first_h1.is_empty() {
+        let page_obj = match f.metadata.get_own("page") {
+            .Some(existing) if existing is .Obj(_) => move existing
+            _ => Node.empty_obj()
+        }
+        page_obj.obj_set("heading", .Str(move first_h1))
+        f.metadata.set("page", move page_obj)
+    }
+
+    f.text = rewritten.to_str() ?? f.text.clone()
+}
+
+priv fn scan_html_headings(html: str) -> Vec<FoundHeading> {
+    let out: Vec<FoundHeading> = []
+    let i: u64 = 0
+    while i < html.len() {
+        let lt_opt: Option<u64> = try { html.find_from("<", i)? }
+        let .Some(lt) = lt_opt else { break }
+        // Skip `<pre`, `<code`, `<script`, `<style`, `<svg`, `<!--`
+        if html[lt..html.len()].starts_with("<!--") {
+            let cend: Option<u64> = try { html.find_from("-->", lt + 4)? }
+            i = if cend is .Some(ce) { ce + 3 } else { html.len() }
+            continue
+        }
+        if lt + 3 < html.len() && (html.byte(lt + 1) == 'p' || html.byte(lt + 1) == 'P') && html[lt..html.len()].starts_with("<pre") {
+            let pend: Option<u64> = try { html.find_from("</pre>", lt + 4)? }
+            i = if pend is .Some(pe) { pe + 6 } else { html.len() }
+            continue
+        }
+        if lt + 4 < html.len() && (html.byte(lt + 1) == 'h' || html.byte(lt + 1) == 'H') {
+            let d = html.byte(lt + 2)
+            let after = html.byte(lt + 3)
+            if d >= '1' && d <= '6' && (after == '>' || after == ' ' || after == '\t' || after == '\n' || after == '\r') {
+                let gt_opt: Option<u64> = try { html.find_from(">", lt + 3)? }
+                let .Some(gt) = gt_opt else { break }
+                let depth = d - '0'
+                let close_tag = "</h${depth}>"
+                let c_opt: Option<u64> = try { html.find_from(close_tag, gt + 1)? }
+                let .Some(cpos) = c_opt else {
+                    i = gt + 1
+                    continue
+                }
+                let attrs = html[lt + 3..gt].clone()
+                let existing_id = extract_html_attr(attrs, "id")
+                let inner_html = html[gt + 1..cpos].clone()
+                let plain_text = html_decode_basic(strip_html_tags(inner_html)).trim()
+                out.push(FoundHeading {
+                    depth,
+                    tag_start: lt,
+                    tag_end: gt,
+                    close_start: cpos,
+                    text: move plain_text,
+                    existing_id: move existing_id,
+                })
+                i = cpos + close_tag.len()
+                continue
+            }
+        }
+        i = lt + 1
+    }
+    out
+}
+
+pub fn extract_html_attr(attrs: str, attr_name: str) -> str {
+    let needle_dq = "$attr_name=\""
+    let found_dq: Option<u64> = try { attrs.find(needle_dq)? }
+    if found_dq is .Some(pos) {
+        let vs = pos + needle_dq.len()
+        let ve: Option<u64> = try { attrs.find_from("\"", vs)? }
+        if ve is .Some(end) {
+            return html_decode_basic(attrs[vs..end].clone())
+        }
+    }
+    let needle_sq = "$attr_name='"
+    let found_sq: Option<u64> = try { attrs.find(needle_sq)? }
+    if found_sq is .Some(pos) {
+        let vs = pos + needle_sq.len()
+        let ve: Option<u64> = try { attrs.find_from("'", vs)? }
+        if ve is .Some(end) {
+            return html_decode_basic(attrs[vs..end].clone())
+        }
+    }
+    ""
+}
+
+pub fn html_decode_basic(s: str) -> str {
+    if !s.contains("&") {
+        return s.clone()
+    }
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&amp;", "&")
+}
+
+priv fn build_toc_tree(headings: Vec<FoundHeading>, ids: Vec<str>, level_mask: u8) -> Node {
+    let flat_depths: Vec<u8> = []
+    let flat_texts: Vec<str> = []
+    let flat_ids: Vec<str> = []
+    for i in 0..headings.len() {
+        let d = headings[i].depth
+        if (level_mask & (1u8 << d)) != 0u8 {
+            flat_depths.push(d)
+            flat_texts.push(headings[i].text.clone())
+            flat_ids.push(ids[i].clone())
+        }
+    }
+    let pos: u64 = 0
+    .List(build_toc_children(flat_depths, flat_texts, flat_ids, mut pos, 0u8))
+}
+
+priv fn build_toc_children(
+    depths: Vec<u8>,
+    texts: Vec<str>,
+    ids: Vec<str>,
+    mut pos: u64,
+    parent_depth: u8,
+) -> Vec<Node> {
+    let items: Vec<Node> = []
+    while pos < depths.len() {
+        let d = depths[pos]
+        if parent_depth > 0u8 && d <= parent_depth {
+            break
+        }
+        let txt = texts[pos].clone()
+        let id = ids[pos].clone()
+        pos = pos + 1
+        let children = build_toc_children(depths, texts, ids, mut pos, d)
+        let entry = Node.empty_obj()
+        entry.obj_set("depth", .Int(d.to_i64()))
+        entry.obj_set("text", .Str(move txt))
+        entry.obj_set("id", .Str(move id))
+        entry.obj_set("children", .List(move children))
+        items.push(move entry)
+    }
+    items
+}

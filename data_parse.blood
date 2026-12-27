@@ -1,0 +1,535 @@
+namespace douze
+
+/// Parse a YAML document into a Douze Node using Blood's `yaml` package.
+pub fn parse_yaml(text: str) -> Node fails { DouzeError } {
+    if text.trim().is_empty() {
+        return .Null
+    }
+    let doc = try { yaml.Doc.parse(text)? } catch {
+        e => fail err("yaml(${e.line},${e.col}): ${e.msg}")
+    }
+    let .Some(root) = doc.root_id() else {
+        return .Null
+    }
+    yaml_node_to_node(doc, root, 0)?
+}
+
+priv fn yaml_node_to_node(doc: yaml.Doc, id: yaml.NodeId, depth: u64) -> Node fails { DouzeError } {
+    if depth > 64 {
+        fail err("yaml nesting limit exceeded")
+    }
+    match doc.kind(id) {
+        .Doc => {
+            let .Some(child) = doc.first_child(id) else { return .Null }
+            yaml_node_to_node(doc, child, depth + 1)?
+        }
+        .Alias => {
+            let .Some(target) = doc.resolve(id) else { return .Null }
+            yaml_node_to_node(doc, target, depth + 1)?
+        }
+        .Scalar => {
+            let style = doc.scalar_style(id)
+            let s = doc.as_str(id) ?? ""
+            if style is .Plain {
+                parse_plain_yaml_scalar(s)
+            } else {
+                .Str(s)
+            }
+        }
+        .Seq => {
+            let items: Vec<Node> = []
+            let cur = doc.first_child(id)
+            while cur is .Some(cid) {
+                items.push(yaml_node_to_node(doc, cid, depth + 1)?)
+                cur = doc.next_child(id, cid)
+            }
+            .List(move items)
+        }
+        .Map => {
+            let obj = Node.empty_obj()
+            let cur = doc.first_child(id)
+            while cur is .Some(kid) {
+                let .Some(vid) = doc.next_child(id, kid) else { break }
+                let key_node = yaml_node_to_node(doc, kid, depth + 1)?
+                let key = match key_node {
+                    .Str(k) => k
+                    other => other.to_display_str()
+                }
+                let val = yaml_node_to_node(doc, vid, depth + 1)?
+                if key == "<<" {
+                    // YAML merge key support
+                    match val {
+                        .Obj(entries) => {
+                            for e in entries {
+                                if !obj.obj_has(e.key) {
+                                    obj.obj_set(e.key, e.value.clone())
+                                }
+                            }
+                        }
+                        .List(list_vals) => {
+                            for lv in list_vals {
+                                if lv is .Obj(entries) {
+                                    for e in entries {
+                                        if !obj.obj_has(e.key) {
+                                            obj.obj_set(e.key, e.value.clone())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                } else {
+                    obj.obj_set(key, move val)
+                }
+                cur = doc.next_child(id, vid)
+            }
+            obj
+        }
+    }
+}
+
+/// Type a plain (unquoted) YAML scalar following Douze's scalar rules.
+pub fn parse_plain_yaml_scalar(s: str) -> Node {
+    if s.is_empty() || s == "null" || s == "Null" || s == "NULL" || s == "~" {
+        return .Null
+    }
+    if s == "true" || s == "True" || s == "TRUE" {
+        return .Bool(true)
+    }
+    if s == "false" || s == "False" || s == "FALSE" {
+        return .Bool(false)
+    }
+    // Try integer (reject leading zeros like "01" except "0" or "-0")
+    if is_plain_int(s) {
+        let parsed: Option<i64> = try { std.num.parse_i64(s)? }
+        if parsed is .Some(v) {
+            return .Int(v)
+        }
+    }
+    // Try float
+    if is_plain_float(s) {
+        let parsed: Option<f64> = try { std.num.parse_f64(s)? }
+        if parsed is .Some(f) {
+            return .Float(f)
+        }
+    }
+    // Try ISO-8601 date/datetime
+    if s.len() >= 10 && s.byte(4) == '-' && s.byte(7) == '-' {
+        if parse_datetime(s) is .Some(dt) {
+            return .Date(dt)
+        }
+    }
+    .Str(s.clone())
+}
+
+priv fn is_plain_int(s: str) -> bool {
+    if s.is_empty() { return false }
+    let i: u64 = 0
+    if s.byte(0) == '-' || s.byte(0) == '+' {
+        i = 1
+        if i >= s.len() { return false }
+    }
+    if s.len() - i > 1 && s.byte(i) == '0' {
+        return false
+    }
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+        i = i + 1
+    }
+    true
+}
+
+priv fn is_plain_float(s: str) -> bool {
+    if s.is_empty() { return false }
+    let i: u64 = 0
+    if s.byte(0) == '-' || s.byte(0) == '+' {
+        i = 1
+        if i >= s.len() { return false }
+    }
+    let has_digit = false
+    let has_dot_or_exp = false
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= '0' && b <= '9' {
+            has_digit = true
+            i = i + 1
+        } else if b == '.' {
+            if has_dot_or_exp { return false }
+            has_dot_or_exp = true
+            i = i + 1
+        } else if b == 'e' || b == 'E' {
+            if !has_digit { return false }
+            has_dot_or_exp = true
+            i = i + 1
+            if i < s.len() && (s.byte(i) == '+' || s.byte(i) == '-') {
+                i = i + 1
+            }
+            if i >= s.len() { return false }
+            while i < s.len() {
+                let eb = s.byte(i)
+                if eb < '0' || eb > '9' { return false }
+                i = i + 1
+            }
+            return true
+        } else {
+            return false
+        }
+    }
+    has_digit && has_dot_or_exp
+}
+
+/// Parse JSON into a Douze Node using `std.json.decode<std.json.Value>`.
+pub fn parse_json(text: str) -> Node fails { DouzeError } {
+    let val = try { std.json.decode<std.json.Value>(text)? } catch {
+        e => fail err("json error: $e")
+    }
+    json_val_to_node(val)
+}
+
+priv fn json_val_to_node(v: std.json.Value) -> Node {
+    match v {
+        .Null => .Null
+        .Bool { value } => .Bool(value)
+        .Number { value } => {
+            if is_plain_int(value.text) {
+                let parsed: Option<i64> = try { std.num.parse_i64(value.text)? }
+                if parsed is .Some(iv) {
+                    return .Int(iv)
+                }
+            }
+            let parsed_f: Option<f64> = try { std.num.parse_f64(value.text)? }
+            if parsed_f is .Some(fv) {
+                .Float(fv)
+            } else {
+                .Str(value.text.clone())
+            }
+        }
+        .Str { value } => .Str(value.clone())
+        .List { items } => {
+            let out: Vec<Node> = []
+            for i in 0..items.len() {
+                out.push(json_val_to_node(items[i]))
+            }
+            .List(move out)
+        }
+        .Object { keys, values } => {
+            let out: Vec<NodeEntry> = []
+            let n = std.num.min(keys.len(), values.len())
+            for i in 0..n {
+                out.push(NodeEntry {
+                    key: keys[i].clone(),
+                    value: json_val_to_node(values[i]),
+                })
+            }
+            .Obj(move out)
+        }
+    }
+}
+
+/// Parse TOML into a Douze Node using Blood's `toml` package.
+pub fn parse_toml(text: str) -> Node fails { DouzeError } {
+    let val = try { toml.parse(text)? } catch {
+        e => fail err("toml error: $e")
+    }
+    toml_val_to_node(val)
+}
+
+priv fn toml_val_to_node(v: toml.Value) -> Node {
+    match v {
+        .Str { v: s } => .Str(s.clone())
+        .Int { v: n } => .Int(n)
+        .Float { v: f } => .Float(f)
+        .Bool { v: b } => .Bool(b)
+        .DateTime { raw, .. } => {
+            if parse_datetime(raw) is .Some(dt) {
+                .Date(dt)
+            } else {
+                .Str(raw.clone())
+            }
+        }
+        .Array { items } => {
+            let out: Vec<Node> = []
+            for it in items {
+                out.push(toml_val_to_node(it))
+            }
+            .List(move out)
+        }
+        .Table { entries } => {
+            let out: Vec<NodeEntry> = []
+            for e in entries {
+                out.push(NodeEntry {
+                    key: e.key.clone(),
+                    value: toml_val_to_node(e.value),
+                })
+            }
+            .Obj(move out)
+        }
+    }
+}
+
+/// Parse CSV/TSV into an array of row objects (first row = headers), matching Douze's CsvHelper.
+pub fn parse_csv(text: str, delimiter: u8) -> Node fails { DouzeError } {
+    let opts = csv.Options { delimiter, strict_quotes: true, ..csv.Options.rfc4180() }
+    let cur = csv.Cursor.new(0, 1)
+    let rec = csv.OwnedRecord.new()
+    let data = std.bytes.of_str(text)
+    let headers: Vec<str> = []
+    let rows: Vec<Node> = []
+    let first = true
+    loop {
+        let next = try { cur.next_record(data, opts, mut rec)? } catch {
+            e => fail err("csv error: $e")
+        }
+        let .Some(_) = next else { break }
+        if first {
+            first = false
+            for i in 0..rec.len() {
+                let s = std.text.from_utf8_lossy(rec.field(i))
+                headers.push(move s)
+            }
+        } else {
+            let row_obj = Node.empty_obj()
+            for i in 0..headers.len() {
+                let val_str = if i < rec.len() {
+                    std.text.from_utf8_lossy(rec.field(i))
+                } else {
+                    ""
+                }
+                row_obj.obj_set(headers[i], .Str(move val_str))
+            }
+            rows.push(move row_obj)
+        }
+    }
+    .List(move rows)
+}
+
+/// Parse XML into a Node object tree.
+pub fn parse_xml(text: str) -> Node fails { DouzeError } {
+    let sc = xml.Scanner.new()
+    sc.push(std.bytes.of_str(text))
+    sc.finish()
+    let stack_names: Vec<str> = []
+    let stack_nodes: Vec<Node> = []
+    let stack_texts: Vec<str> = []
+    let root: Option<Node> = .None
+    loop {
+        let step = try { sc.next()? } catch {
+            e => fail err("xml error: $e")
+        }
+        match step {
+            .Eof | .NeedMore => break
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag | .EmptyTag => {
+                        let name = std.text.from_utf8_lossy(token.local(buf))
+                        let elem = Node.empty_obj()
+                        let attrs = token.attrs(buf)
+                        loop {
+                            let .Some(a) = attrs.next(buf) else { break }
+                            let aname = std.text.from_utf8_lossy(a.local(buf))
+                            let aval = a.value(buf)
+                            elem.obj_set("@$aname", .Str(move aval))
+                        }
+                        if token.kind is .EmptyTag {
+                            attach_xml_child(mut stack_nodes, mut root, name, move elem)
+                        } else {
+                            stack_names.push(move name)
+                            stack_nodes.push(move elem)
+                            stack_texts.push("")
+                        }
+                    }
+                    .Text | .Cdata => {
+                        let txt = xml.decode(token.content(buf))
+                        if !stack_texts.is_empty() {
+                            let idx = stack_texts.len() - 1
+                            stack_texts[idx].push(txt)
+                        }
+                    }
+                    .EndTag => {
+                        if !stack_nodes.is_empty() {
+                            let name = try { stack_names.pop()? } catch { _ => "" }
+                            let elem = try { stack_nodes.pop()? } catch { _ => Node.empty_obj() }
+                            let txt = try { stack_texts.pop()? } catch { _ => "" }
+                            let trimmed = txt.trim()
+                            let final_node = if elem.obj_len() == 0 {
+                                Node.Str(trimmed)
+                            } else {
+                                if !trimmed.is_empty() {
+                                    elem.obj_set("#text", .Str(trimmed))
+                                }
+                                move elem
+                            }
+                            attach_xml_child(mut stack_nodes, mut root, name, move final_node)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    root ?? .Null
+}
+
+priv fn attach_xml_child(mut stack_nodes: Vec<Node>, mut root: Option<Node>, name: str, move child: Node) {
+    if stack_nodes.is_empty() {
+        let r = Node.empty_obj()
+        r.obj_set(name, move child)
+        root = .Some(move r)
+        return
+    }
+    let .Ok(parent) = try { stack_nodes.pop()? } else { return }
+    if parent.obj_get(name) is .Some(existing) {
+        match existing {
+            .List(items) => {
+                let next_items = items.clone()
+                next_items.push(move child)
+                parent.obj_set(name, .List(move next_items))
+            }
+            other => {
+                parent.obj_set(name, .List([other.clone(), move child]))
+            }
+        }
+    } else {
+        parent.obj_set(name, move child)
+    }
+    stack_nodes.push(move parent)
+}
+
+/// Parse a data file according to its virtual path extension.
+pub fn parse_data_file(vpath: str, text: str) -> Node fails { DouzeError } {
+    let ext = to_ascii_lower(vpath_ext(vpath))
+    match ext {
+        ".yml" | ".yaml" => parse_yaml(text)?
+        ".json" => parse_json(text)?
+        ".toml" => parse_toml(text)?
+        ".csv" => parse_csv(text, ',')?
+        ".tsv" => parse_csv(text, '\t')?
+        ".xml" => parse_xml(text)?
+        _ => fail err("unsupported data file extension '$ext' for '$vpath'")
+    }
+}
+
+pub struct FrontMatterResult {
+    pub data: Node,
+    pub body: str,
+    pub has_frontmatter: bool,
+}
+
+/// Split YAML (`---`) or TOML (`+++`) front matter from a file's content.
+pub fn split_frontmatter(raw: str) -> FrontMatterResult fails { DouzeError } {
+    // Strip UTF-8 BOM if present
+    let text = if raw.len() >= 3 && raw.byte(0) == 0xEFu8 && raw.byte(1) == 0xBBu8 && raw.byte(2) == 0xBFu8 {
+        raw[3..raw.len()].clone()
+    } else {
+        raw.clone()
+    }
+    let delim_byte: u8 = 0u8
+    let is_toml = false
+    if text.starts_with("---") {
+        delim_byte = '-'
+        is_toml = false
+    } else if text.starts_with("+++") {
+        delim_byte = '+'
+        is_toml = true
+    } else {
+        return FrontMatterResult { data: Node.empty_obj(), body: move text, has_frontmatter: false }
+    }
+
+    // Rest of first line must be whitespace only until newline
+    let pos: u64 = 3
+    while pos < text.len() && (text.byte(pos) == ' ' || text.byte(pos) == '\t') {
+        pos = pos + 1
+    }
+    if pos >= text.len() {
+        return FrontMatterResult { data: Node.empty_obj(), body: move text, has_frontmatter: false }
+    }
+    if text.byte(pos) == '\r' && pos + 1 < text.len() && text.byte(pos + 1) == '\n' {
+        pos = pos + 2
+    } else if text.byte(pos) == '\n' {
+        pos = pos + 1
+    } else {
+        return FrontMatterResult { data: Node.empty_obj(), body: move text, has_frontmatter: false }
+    }
+
+    let fm_start = pos
+    // Scan line by line for closing delimiter (`---` or `...` for YAML, `+++` for TOML)
+    while pos < text.len() {
+        let line_start = pos
+        let line_end = pos
+        while line_end < text.len() && text.byte(line_end) != '\n' && text.byte(line_end) != '\r' {
+            line_end = line_end + 1
+        }
+        let next_pos = line_end
+        if next_pos < text.len() && text.byte(next_pos) == '\r' {
+            next_pos = next_pos + 1
+        }
+        if next_pos < text.len() && text.byte(next_pos) == '\n' {
+            next_pos = next_pos + 1
+        }
+        let line = text[line_start..line_end]
+        let is_close = if is_toml {
+            line.len() >= 3 && line.byte(0) == '+' && line.byte(1) == '+' && line.byte(2) == '+' && is_all_ws(line, 3)
+        } else {
+            line.len() >= 3
+                && ((line.byte(0) == '-' && line.byte(1) == '-' && line.byte(2) == '-')
+                    || (line.byte(0) == '.' && line.byte(1) == '.' && line.byte(2) == '.'))
+                && is_all_ws(line, 3)
+        }
+        if is_close {
+            let fm_text = text[fm_start..line_start].clone()
+            let body = text[next_pos..text.len()].clone()
+            let parsed = if fm_text.trim().is_empty() {
+                Node.empty_obj()
+            } else if is_toml {
+                parse_toml(fm_text)?
+            } else {
+                parse_yaml(fm_text)?
+            }
+            let data = match parsed {
+                .Obj(_) => move parsed
+                .Null => Node.empty_obj()
+                _ => fail err("front matter must be a mapping")
+            }
+            return FrontMatterResult { data, body, has_frontmatter: true }
+        }
+        pos = next_pos
+    }
+    FrontMatterResult { data: Node.empty_obj(), body: move text, has_frontmatter: false }
+}
+
+priv fn is_all_ws(s: str, from: u64) -> bool {
+    for i in from..s.len() {
+        let b = s.byte(i)
+        if b != ' ' && b != '\t' {
+            return false
+        }
+    }
+    true
+}
+
+test "parse yaml, json, toml, csv, frontmatter" {
+    let y = parse_yaml("title: Home\ncount: 3\nflag: true\nempty:\nitems: [a, b]\n")?
+    assert y.obj_get("title") == .Some(.Str("Home"))
+    assert y.obj_get("count") == .Some(.Int(3))
+    assert y.obj_get("flag") == .Some(.Bool(true))
+    assert y.obj_get("empty") == .Some(.Null)
+
+    let j = parse_json("[\"blue\", \"red\"]")?
+    assert j.list_len() == 2
+
+    let t = parse_toml("title = \"Hello\"\nnum = 42\n")?
+    assert t.obj_get("title") == .Some(.Str("Hello"))
+    assert t.obj_get("num") == .Some(.Int(42))
+
+    let c = parse_csv("name,role\nAda,eng\nBob,ops\n", ',')?
+    assert c.list_len() == 2
+
+    let fm = split_frontmatter("---\ntitle: Hi\nlayout:\n---\n# Body\n")?
+    assert fm.has_frontmatter
+    assert fm.data.obj_get("title") == .Some(.Str("Hi"))
+    assert fm.data.obj_get("layout") == .Some(.Null)
+    assert fm.body == "# Body\n"
+}

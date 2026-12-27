@@ -1,0 +1,97 @@
+namespace douze
+
+/// `uses: markdown`: converts `.md` files to `.html` using Douze's Markdown pipeline,
+/// emitting tabs/math assets when any page uses them.
+pub fn run_markdown_step(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+    scopes: ScopeSet,
+    ctx: BuildContext,
+) -> StepResult needs { std.tasks.Tasks } fails { DouzeError } {
+    let default_match = GlobSet.parse(["**/*.md"])
+    let match_set = if def.match_globs.is_empty() { default_match } else { GlobSet.parse(def.match_globs) }
+    let sources_map = build_sources_map(scopes)
+    let md_opts = ctx.markdown
+
+    let any_tabs = std.sync.Atomic.new(false)
+    let any_math = std.sync.Atomic.new(false)
+
+    let workers = effective_workers(ctx.parallelism, files.len(), 16u64)
+    if workers <= 1u64 {
+        let local_tabs = false
+        let local_math = false
+        for i in 0..files.len() {
+            process_markdown_file(mut files[i], match_set, scopes, sources_map, md_opts, mut local_tabs, mut local_math)
+        }
+        if local_tabs { any_tabs.store(true, .Relaxed) }
+        if local_math { any_math.store(true, .Relaxed) }
+    } else {
+        let cl = par_chunk_len(ctx.parallelism, workers, files.len())
+        std.tasks.par_for_chunks_mut(mut files, cl, |_, mut chunk| {
+            let local_tabs = false
+            let local_math = false
+            for j in 0..chunk.len() {
+                process_markdown_file(mut chunk[j], match_set, scopes, sources_map, md_opts, mut local_tabs, mut local_math)
+            }
+            if local_tabs { any_tabs.store(true, .Relaxed) }
+            if local_math { any_math.store(true, .Relaxed) }
+        })
+    }
+
+    // Emit tabs assets if any page rendered tabs
+    if any_tabs.load(.Relaxed) && !ctx.markdown.tabs.output.is_empty() {
+        let dir = vpath_dir(ctx.markdown.tabs.output)
+        files.push(VirtualFile.from_text("${dir}tabs.css", "", asset_tabs_css(), Metadata.new(dir), .None))
+        files.push(VirtualFile.from_text("${dir}tabs.js", "", asset_tabs_js(), Metadata.new(dir), .None))
+    }
+
+    // Emit math assets if any page rendered math
+    if any_math.load(.Relaxed) && !ctx.markdown.math.output.is_empty() {
+        let dir = vpath_dir(ctx.markdown.math.output)
+        files.push(VirtualFile.from_text("${dir}math.0257f140.css", "", asset_math_css(), Metadata.new(dir), .None))
+        files.push(VirtualFile.from_bytes("${dir}stix-two-math.03f1adf3.woff2", "", asset_math_font(), Metadata.new(dir), .None))
+        files.push(VirtualFile.from_text("${dir}stix-two-math.LICENSE.txt", "", asset_math_license(), Metadata.new(dir), .None))
+    }
+
+    StepResult.files_only(move files)
+}
+
+priv fn process_markdown_file(
+    mut f: VirtualFile,
+    match_set: GlobSet,
+    scopes: ScopeSet,
+    sources_map: Map<str, str>,
+    md_opts: MarkdownOptions,
+    mut any_tabs: bool,
+    mut any_math: bool,
+) {
+    if f.is_binary || !match_set.is_match(f.path) {
+        return
+    }
+    if scopes.resolve(f.metadata, "markdown", .None) == .Some(.Bool(false)) {
+        return
+    }
+    let res = render_douze_markdown_with_sources(f.text, f.source_path, sources_map, md_opts)
+    if res.has_tabs { any_tabs = true }
+    if res.has_math { any_math = true }
+    if vpath_ext(f.path) == ".md" {
+        f.path = vpath_change_ext(f.path, ".html")
+    }
+    f.text = move res.html
+    f.has_tabs = res.has_tabs
+    f.has_math = res.has_math
+}
+
+/// Core CommonMark + GFM Markdown renderer via Blood's `md` package.
+pub fn render_markdown_basic(src: str) -> str {
+    let opts = md.Options {
+        flavor: md.Options.gfm().flavor,
+        unsafe_html: true,
+        heading_ids: false,
+    }
+    let r = md.Renderer.html(opts)
+    let out = md.Out.new(src.len() + 64)
+    r.feed(std.bytes.of_str(src), mut out)
+    r.finish_into(mut out)
+    out.finish()
+}

@@ -1,0 +1,119 @@
+namespace douze
+
+priv struct SitemapRow {
+    pub loc: str,
+    pub lastmod: str,
+}
+
+/// `uses: sitemap`: generates `sitemap.xml` (at `with.output`, default `sitemap.xml`) and optional `robots.txt`
+/// matching `Douze/Workflow/Steps/SitemapStep.cs`.
+pub fn run_sitemap_step(
+    def: StepDefinition,
+    files: Vec<VirtualFile>,
+    scopes: ScopeSet,
+    ctx: BuildContext,
+) -> StepResult fails { DouzeError } {
+    let out_raw = if def.with_opts.obj_get("output") is .Some(.Str(s)) && !s.is_empty() { s } else { "sitemap.xml" }
+    let out_path = vpath_file(out_raw)
+    let folder = vpath_get_dir(out_path)
+    let emit_robots = def.with_opts.obj_get("robots") != .Some(.Bool(false))
+
+    let site_url = ctx.site.url.clone()
+    if site_url.is_empty() {
+        if scopes.resolve_dotted(Metadata.new("/"), "site.url", .None) is .Some(.Str(u)) {
+            site_url = u
+        }
+    }
+    if site_url.is_empty() {
+        fail err("step '${def.name}' needs 'site.url' to write absolute sitemap URLs")
+    }
+    let site_root = if site_url.ends_with("/") { site_url[0..site_url.len() - 1].clone() } else { site_url }
+
+    let has_sitemap = false
+    let has_robots = false
+    for f in files {
+        if f.path == out_path { has_sitemap = true }
+        if f.path == "/robots.txt" { has_robots = true }
+    }
+
+    let outputs: Vec<VirtualFile> = []
+
+    if !has_sitemap {
+        let rows: Vec<SitemapRow> = []
+        let not_found_idx = "${folder}404/index.html"
+        for f in files {
+            if !f.path.ends_with(".html") { continue }
+            if !f.path.starts_with(folder) { continue }
+            if f.path.ends_with("/404.html") || f.path == not_found_idx { continue }
+            if scopes.resolve(f.metadata, "sitemap", .None) == .Some(.Bool(false)) { continue }
+            if scopes.resolve(f.metadata, "noindex", .None) == .Some(.Bool(true)) { continue }
+            if f.metadata.get_own("redirect") is .Some(.Str(r)) && !r.is_empty() { continue }
+            if scopes.resolve(f.metadata, "robots", .None) is .Some(.Str(rb)) {
+                let low = to_ascii_lower(rb)
+                if low.contains("noindex") || low.contains("none") { continue }
+            }
+
+            let norm = normalize_url(f.path)
+            let loc = "$site_root$norm"
+            let lastmod = resolve_sitemap_lastmod(f.metadata, scopes)
+            rows.push(SitemapRow { loc, lastmod })
+        }
+
+        rows.sort_by { a, b => cmp_str(a.loc, b.loc) }
+
+        if !rows.is_empty() {
+            let xml_buf = std.bytes.Bytes.with_capacity(rows.len() * 110 + 128)
+            xml_buf.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+            xml_buf.push_str("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
+            for r in rows {
+                xml_buf.push_str("<url><loc>")
+                xml.escape_text(mut xml_buf, r.loc)
+                xml_buf.push_str("</loc>")
+                if !r.lastmod.is_empty() {
+                    xml_buf.push_str("<lastmod>${r.lastmod}</lastmod>")
+                }
+                xml_buf.push_str("</url>\n")
+            }
+            xml_buf.push_str("</urlset>\n")
+            outputs.push(VirtualFile.from_text(out_path, "", xml_buf.to_str() ?? "", Metadata.new(folder), .None))
+            has_sitemap = true
+        }
+    }
+
+    if emit_robots && has_sitemap && !has_robots {
+        let robots_txt = "User-agent: *\nAllow: /\n\nSitemap: $site_root$out_path\n"
+        outputs.push(VirtualFile.from_text("/robots.txt", "", robots_txt, Metadata.new("/"), .None))
+    }
+
+    StepResult.files_only(move outputs)
+}
+
+/// Resolve lastmod from `lastmod`, `updated`, `page.updated`, or `date` (never `page.date` file mtime).
+priv fn resolve_sitemap_lastmod(meta: Metadata, scopes: ScopeSet) -> str {
+    if meta.get_own("lastmod") is .Some(v) && v.as_date() is .Some(dt) {
+        return format_sitemap_dt(dt)
+    }
+    if meta.get_own("updated") is .Some(v) && v.as_date() is .Some(dt) {
+        return format_sitemap_dt(dt)
+    }
+    if meta.get_own("page") is .Some(p) {
+        if p.obj_get("updated") is .Some(v) && v.as_date() is .Some(dt) {
+            return format_sitemap_dt(dt)
+        }
+    }
+    if meta.get_own("date") is .Some(v) && v.as_date() is .Some(dt) {
+        return format_sitemap_dt(dt)
+    }
+    let _ = scopes
+    ""
+}
+
+priv fn format_sitemap_dt(dt: DateTimeOffset) -> str {
+    let utc = DateTimeOffset.from_unix(dt.unix_sec, 0i32)
+    let c = utc.to_civil()
+    if dt.offset_sec == 0i32 && c.hour == 0u8 && c.minute == 0u8 && c.second == 0u8 {
+        utc.format_strftime("%Y-%m-%d")
+    } else {
+        utc.format_rfc3339()
+    }
+}

@@ -1,0 +1,318 @@
+namespace douze
+
+/// Normalize a virtual site path to always start with `/`, collapse `//`, resolve `.` and `..`.
+/// Directory paths keep a trailing `/` when `is_dir` is true (root is `/`).
+pub fn vpath_normalize(raw: str, is_dir: bool) -> str {
+    let parts: Vec<str> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        while i < raw.len() && (raw.byte(i) == '/' || raw.byte(i) == '\\') {
+            i = i + 1
+        }
+        let start = i
+        while i < raw.len() && raw.byte(i) != '/' && raw.byte(i) != '\\' {
+            i = i + 1
+        }
+        if i > start {
+            let seg = raw[start..i].clone()
+            if seg == "." {
+                // skip
+            } else if seg == ".." {
+                if !parts.is_empty() {
+                    let _ = try { parts.pop()? }
+                }
+            } else {
+                parts.push(move seg)
+            }
+        }
+    }
+    if parts.is_empty() {
+        return "/"
+    }
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 2)
+    for p in parts {
+        out.push_byte('/')
+        out.push_str(p)
+    }
+    if is_dir {
+        out.push_byte('/')
+    }
+    out.to_str() ?? "/"
+}
+
+pub fn vpath_file(raw: str) -> str {
+    vpath_normalize(raw, false)
+}
+
+pub fn vpath_dir(raw: str) -> str {
+    vpath_normalize(raw, true)
+}
+
+/// Parent directory of a file or directory virtual path, ending with `/`.
+/// `/a/b/c.md` -> `/a/b/`, `/a.md` -> `/`, `/a/b/` -> `/a/`, `/` -> `""` (empty means no parent).
+pub fn vpath_parent(path: str) -> str {
+    if path == "/" || path.is_empty() {
+        return ""
+    }
+    let end = if path.ends_with("/") { path.len() - 1 } else { path.len() }
+    let i = end
+    while i > 0 {
+        i = i - 1
+        if path.byte(i) == '/' {
+            return path[0..i + 1].clone()
+        }
+    }
+    "/"
+}
+
+/// Directory containing a file path (always ends with `/`).
+pub fn vpath_get_dir(path: str) -> str {
+    if path.ends_with("/") {
+        return path.clone()
+    }
+    let p = vpath_parent(path)
+    if p.is_empty() { "/" } else { p }
+}
+
+/// Filename with extension: `/a/b/post1.md` -> `post1.md`.
+pub fn vpath_filename(path: str) -> str {
+    let end = if path.ends_with("/") && path.len() > 1 { path.len() - 1 } else { path.len() }
+    let i = end
+    while i > 0 {
+        i = i - 1
+        if path.byte(i) == '/' {
+            return path[i + 1..end].clone()
+        }
+    }
+    path[0..end].clone()
+}
+
+/// Extension with leading dot: `/a/post.md` -> `.md`, `/a/Makefile` -> `""`.
+pub fn vpath_ext(path: str) -> str {
+    let name = vpath_filename(path)
+    let i = name.len()
+    while i > 0 {
+        i = i - 1
+        if name.byte(i) == '.' {
+            if i == 0 {
+                return ""
+            }
+            return name[i..name.len()].clone()
+        }
+    }
+    ""
+}
+
+/// Filename without last extension: `/a/post.md` -> `post`, `/a/feed.xml.liquid` -> `feed.xml`.
+pub fn vpath_stem(path: str) -> str {
+    let name = vpath_filename(path)
+    let ext = vpath_ext(name)
+    if ext.is_empty() {
+        name
+    } else {
+        name[0..name.len() - ext.len()].clone()
+    }
+}
+
+/// Change extension: `/a/post.md` + `.html` -> `/a/post.html`.
+pub fn vpath_change_ext(path: str, new_ext: str) -> str {
+    let ext = vpath_ext(path)
+    if ext.is_empty() {
+        "$path$new_ext"
+    } else {
+        let base = path[0..path.len() - ext.len()]
+        "$base$new_ext"
+    }
+}
+
+/// Combine virtual paths.
+pub fn vpath_join(base: str, rel: str) -> str {
+    if rel.starts_with("/") {
+        return vpath_normalize(rel, rel.ends_with("/"))
+    }
+    let dir = if base.ends_with("/") { base.clone() } else { "$base/" }
+    let combined = "$dir$rel"
+    vpath_normalize(combined, rel.ends_with("/"))
+}
+
+/// Check if `path` is inside directory `root` (where `root` ends with `/`).
+pub fn vpath_in_dir(path: str, root: str) -> bool {
+    let norm_root = vpath_dir(root)
+    if norm_root == "/" {
+        return path.starts_with("/")
+    }
+    path.starts_with(norm_root)
+}
+
+/// Strip directory `root` prefix from `path`: `/_content/posts/p1.md` with root `/_content/` -> `/posts/p1.md`.
+pub fn vpath_strip_root(path: str, root: str) -> str {
+    let norm_root = vpath_dir(root)
+    if norm_root == "/" {
+        return path.clone()
+    }
+    if path.starts_with(norm_root) {
+        let rest = path[norm_root.len()..path.len()]
+        "/$rest"
+    } else {
+        path.clone()
+    }
+}
+
+/// Add prefix directory to path.
+pub fn vpath_add_prefix(path: str, prefix: str) -> str {
+    let norm_prefix = vpath_dir(prefix)
+    if norm_prefix == "/" {
+        return path.clone()
+    }
+    let stripped = if path.starts_with("/") { path[1..path.len()] } else { path[0..path.len()] }
+    "$norm_prefix$stripped"
+}
+
+/// Relative URL from page `from_path` (e.g. `/douze/install/index.html`) to `to_url` (e.g. `/douze/guide/install/`).
+pub fn vpath_relative_url(from_path: str, to_url: str) -> str {
+    if !to_url.starts_with("/") {
+        return to_url.clone()
+    }
+    let from_dir = vpath_get_dir(from_path)
+    // Split segments
+    let from_segs = split_nonempty(from_dir, "/")
+    let to_segs = split_nonempty(to_url, "/")
+    let common: u64 = 0
+    while common < from_segs.len() && common < to_segs.len() && from_segs[common] == to_segs[common] {
+        common = common + 1
+    }
+    let out = std.bytes.Bytes.new()
+    for _ in common..from_segs.len() {
+        out.push_str("../")
+    }
+    for j in common..to_segs.len() {
+        if j > common {
+            out.push_byte('/')
+        }
+        out.push_str(to_segs[j])
+    }
+    if to_url.ends_with("/") {
+        if !out.is_empty() && out.view_of()[out.len() - 1] != '/' {
+            out.push_byte('/')
+        } else if out.is_empty() {
+            out.push_str("./")
+        }
+    }
+    out.to_str() ?? to_url.clone()
+}
+
+pub fn split_nonempty(s: str, sep: str) -> Vec<str> {
+    let parts = s.split(sep)
+    let out: Vec<str> = []
+    for p in move parts {
+        if !p.is_empty() {
+            out.push(move p)
+        }
+    }
+    out
+}
+
+pub fn normalize_url(url: str) -> str {
+    if url.ends_with("/index.html") {
+        url[0..url.len() - 10].clone()
+    } else if url == "index.html" {
+        "/"
+    } else {
+        url.clone()
+    }
+}
+
+pub fn content_type_from_path(path: str) -> str {
+    let ext = to_ascii_lower(vpath_ext(path))
+    match ext {
+        ".html" | ".htm" => "text/html"
+        ".md" | ".markdown" => "text/markdown"
+        ".xml" | ".rss" | ".atom" | ".svg" => "application/xml"
+        ".json" => "application/json"
+        ".css" => "text/css"
+        ".js" | ".mjs" => "application/javascript"
+        ".txt" | ".csv" | ".tsv" | ".yml" | ".yaml" | ".toml" | ".liquid" => "text/plain"
+        ".png" => "image/png"
+        ".jpg" | ".jpeg" => "image/jpeg"
+        ".webp" => "image/webp"
+        ".gif" => "image/gif"
+        ".woff2" => "font/woff2"
+        _ => "application/octet-stream"
+    }
+}
+
+pub fn is_text_path(path: str) -> bool {
+    let ext = to_ascii_lower(vpath_ext(path))
+    match ext {
+        ".html" | ".htm" | ".md" | ".markdown" | ".xml" | ".rss" | ".atom" | ".svg"
+        | ".json" | ".css" | ".js" | ".mjs" | ".txt" | ".csv" | ".tsv"
+        | ".yml" | ".yaml" | ".toml" | ".liquid" | ".ini" | ".sh" | ".cs" | ".ts" | ".blood" => true
+        _ => false
+    }
+}
+
+/// Entry from walking the source filesystem.
+pub struct DiskFile {
+    pub vpath: str,
+    pub abs_path: str,
+    pub mtime: DateTimeOffset,
+}
+
+/// Recursively list all files under `root_dir`, skipping `.git`, `.douze`, `node_modules`, and `skip_dir` (if inside root).
+pub fn walk_source_dir(root_dir: str, skip_rel: str) -> Vec<DiskFile> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<DiskFile> = []
+    walk_dir_rec(root_dir, "", skip_rel, mut out)?
+    // Sort by vpath for deterministic builds
+    out.sort_by { a, b => cmp_str(a.vpath, b.vpath) }
+    out
+}
+
+priv fn walk_dir_rec(root_dir: str, rel_dir: str, skip_rel: str, mut out: Vec<DiskFile>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let cur_fs = if rel_dir.is_empty() { root_dir.clone() } else { std.path.join(root_dir, rel_dir) }
+    let entries = std.sys.Fs.list(cur_fs)?
+    for e in entries {
+        if e.name == ".git" || e.name == ".douze" || e.name == "node_modules" {
+            continue
+        }
+        let child_rel = if rel_dir.is_empty() { e.name.clone() } else { "$rel_dir/${e.name}" }
+        if !skip_rel.is_empty() && (child_rel == skip_rel || child_rel.starts_with("$skip_rel/")) {
+            continue
+        }
+        let child_fs = std.path.join(cur_fs, e.name)
+        match e.kind {
+            .Dir => {
+                walk_dir_rec(root_dir, child_rel, skip_rel, mut out)?
+            }
+            .File => {
+                let st = std.sys.Fs.lstat(child_fs)?
+                let mtime = DateTimeOffset.from_timestamp(st.modified)
+                out.push(DiskFile {
+                    vpath: "/$child_rel",
+                    abs_path: child_fs,
+                    mtime,
+                })
+            }
+            .Symlink => {
+                // Try stat to check if file
+                let st_res = try { std.sys.Fs.lstat(child_fs)? }
+                if st_res is .Ok(st) && st.kind is .File {
+                    out.push(DiskFile {
+                        vpath: "/$child_rel",
+                        abs_path: child_fs,
+                        mtime: DateTimeOffset.from_timestamp(st.modified),
+                    })
+                }
+            }
+            .Other => {}
+        }
+    }
+}
+
+test "vpath helpers" {
+    assert vpath_file("_content/posts/post1.md") == "/_content/posts/post1.md"
+    assert vpath_dir("_content") == "/_content/"
+    assert vpath_strip_root("/_content/posts/post1.md", "/_content/") == "/posts/post1.md"
+    assert vpath_ext("/a/feed.xml.liquid") == ".liquid"
+    assert vpath_stem("/a/feed.xml.liquid") == "feed.xml"
+    assert vpath_relative_url("/douze/install/index.html", "/douze/guide/install/") == "../guide/install/"
+}

@@ -1,0 +1,156 @@
+namespace douze
+
+/// A virtual file flowing through the workflow steps.
+pub struct VirtualFile {
+    pub path: str,
+    pub source_path: str,
+    pub is_binary: bool,
+    pub text: str,
+    pub bytes: Vec<u8>,
+    pub metadata: Metadata,
+    pub mtime: Option<DateTimeOffset>,
+    pub links: Vec<str>,
+    pub anchors: Vec<str>,
+    pub has_math: bool,
+    pub has_tabs: bool,
+}
+
+pub fn VirtualFile.from_text(path: str, source_path: str, text: str, move meta: Metadata, mtime: Option<DateTimeOffset>) -> VirtualFile {
+    VirtualFile {
+        path: vpath_file(path),
+        source_path: source_path.clone(),
+        is_binary: false,
+        text: text.clone(),
+        bytes: [],
+        metadata: move meta,
+        mtime,
+        links: [],
+        anchors: [],
+        has_math: false,
+        has_tabs: false,
+    }
+}
+
+pub fn VirtualFile.from_bytes(path: str, source_path: str, move bytes: Vec<u8>, move meta: Metadata, mtime: Option<DateTimeOffset>) -> VirtualFile {
+    VirtualFile {
+        path: vpath_file(path),
+        source_path: source_path.clone(),
+        is_binary: true,
+        text: "",
+        bytes: move bytes,
+        metadata: move meta,
+        mtime,
+        links: [],
+        anchors: [],
+        has_math: false,
+        has_tabs: false,
+    }
+}
+
+pub fn VirtualFile.effective_content_type(f: VirtualFile) -> str {
+    content_type_from_path(f.path)
+}
+
+/// CLI options parsed from command-line arguments.
+pub struct BuildOptions {
+    pub command: str,
+    pub source_dir: str,
+    pub output_dir: str,
+    pub workflow_file: str,
+    pub date: Option<DateTimeOffset>,
+    pub drafts: bool,
+    pub print_workflow: bool,
+    pub quiet: bool,
+    pub verbose: bool,
+    pub plain: bool,
+    pub no_cache: bool,
+    pub parallelism: u64,
+    pub port: u16,
+    pub host: str,
+}
+
+pub fn BuildOptions.default() -> BuildOptions {
+    BuildOptions {
+        command: "build",
+        source_dir: ".",
+        output_dir: "",
+        workflow_file: "",
+        date: .None,
+        drafts: false,
+        print_workflow: false,
+        quiet: false,
+        verbose: false,
+        plain: false,
+        no_cache: false,
+        parallelism: 0u64,
+        port: 8080u16,
+        host: "localhost",
+    }
+}
+
+/// Pre-parsed include template cached once per build (matches C# TemplateLoader).
+pub struct ParsedInclude {
+    pub body: str,
+    pub has_liquid: bool,
+    pub stmts: Vec<Stmt>,
+}
+
+/// Build-wide context shared across all steps.
+pub struct BuildContext {
+    pub source_dir: str,
+    pub output_dir: str,
+    pub site: SiteOptions,
+    pub markdown: MarkdownOptions,
+    pub build_date: DateTimeOffset,
+    pub drafts: bool,
+    pub quiet: bool,
+    pub verbose: bool,
+    pub parallelism: u64,
+    /// All discovered source files on disk (vpath -> DiskFile).
+    pub disk_files: Vec<DiskFile>,
+    /// Preloaded include templates (relative path under `_includes/`, e.g. `layout.html` -> text).
+    pub includes: Map<str, str>,
+    /// Pre-parsed include bodies stored in a Vec indexed by `parsed_include_idx` so callers borrow ASTs without cloning.
+    pub parsed_includes: Vec<ParsedInclude>,
+    pub parsed_include_idx: Map<str, u64>,
+    /// Source file texts cached for `excerpt` / `page_content` / `reading_time` / `feed` filters.
+    pub source_texts: Map<str, str>,
+    /// O(1) URL -> index lookup tables per collection signature (indexed Vec so lookups borrow without cloning).
+    pub collection_indices: Vec<Map<str, u64>>,
+    pub collection_index_ids: Map<str, u64>,
+    /// Redirect rules produced by the `redirects` step (for `check-links`).
+    pub redirect_froms: Vec<str>,
+    pub redirect_prefixes: Vec<str>,
+}
+
+pub fn BuildContext.load_include(ctx: BuildContext, name: str) -> Option<str> {
+    let clean = if name.starts_with("/") { name[1..name.len()].clone() } else { name.clone() }
+    if ctx.includes.lookup(clean) is .Some(t) {
+        return .Some(t)
+    }
+    if vpath_ext(clean).is_empty() {
+        if ctx.includes.lookup("$clean.liquid") is .Some(t) {
+            return .Some(t)
+        }
+        if ctx.includes.lookup("$clean.html") is .Some(t) {
+            return .Some(t)
+        }
+    }
+    .None
+}
+
+pub fn BuildContext.find_parsed_include_idx(ctx: BuildContext, name: str) -> Option<u64> {
+    let clean = if name.starts_with("/") { name[1..name.len()].clone() } else { name.clone() }
+    if ctx.parsed_include_idx.lookup(clean) is .Some(idx) {
+        return .Some(idx)
+    }
+    if vpath_ext(clean).is_empty() {
+        if ctx.parsed_include_idx.lookup("$clean.liquid") is .Some(idx) {
+            return .Some(idx)
+        }
+        if ctx.parsed_include_idx.lookup("$clean.html") is .Some(idx) {
+            return .Some(idx)
+        }
+    }
+    .None
+}

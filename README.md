@@ -1,0 +1,36 @@
+# bouze
+
+A pure-[Blood](https://blood-lang.org) rewrite of [Douze](https://github.com/sebastienros/douze) (static site generator) using the same `douze.yml` workflow format and matching Douze's output.
+
+Zero C/FFI dependencies — built entirely on Blood's standard library (`std.tasks.PoolTasks`, `std.sys.Fs`, `std.sys.Net`) and first-party pure-Blood packages (`yaml`, `md`, `toml`, `csv`, `xml`, `html`, `regex`, `syntax`, `mermaid`, `math.tex`).
+
+## Build & Run
+
+```sh
+# Type-check and run unit/integration tests
+blood check
+blood test
+
+# Build optimized native executable
+blood build -o bouze
+
+# Build a site (parallel across all CPU cores by default)
+./bouze -s path/to/site -o path/to/_site
+
+# Control worker parallelism
+./bouze -p 4 -s path/to/site -o path/to/_site
+
+# Build and serve a site locally over HTTP
+./bouze serve -s path/to/site --port 8080
+
+# Print the effective workflow YAML (including inferred default workflow)
+./bouze --print-workflow -s path/to/site
+```
+
+## Implemented Features
+
+- **Workflow engine:** `douze.yml` loader/validator, inferred `DefaultWorkflow`, DAG topological sort, multi-core parallel step execution (`std.tasks.PoolTasks` with `-p`/`--parallelism`), consumer-counted buffer release, glob matching (`**`, `*`, `?`, `{a,b}`, `[a-z]`, `!negation`), and `ScopeSet` precedence (own -> folder chain -> site -> settings with object completion -> fallback -> default).
+- **Liquid template engine:** full tokenizer/parser/evaluator (`{{ }}`, `{% %}`, whitespace trim, `raw`, `comment`, `liquid`, `assign`, `capture`, `if`/`elsif`/`else`/`unless`, `case`/`when`, `for` + `forloop`, `include`/`render`), pre-parsed include/layout caches, Markdown `FenceTable` protection, content-type output encoding, and Douze filters (`slug`, `raw`, `json`, `date`, `date_to_xmlschema`, `date_to_rfc822`, `toc`, `previous_item`, `next_item`, `nav_active`, `nav_prev_next`, `nav_breadcrumbs`, `nav_flatten`, `nav_section`, `group_by`, `term`, `excerpt`, `reading_time`, `feed`, etc.).
+- **Markdown + Douze extensions:** CommonMark + GFM tables/tasklists/autolinks, custom containers & asides (`:::note`, `:::tip`, `:::caution`, `:::danger`), GitHub alerts (`> [!NOTE]`), `::::tabs`/`:::tab`, footnotes, inline/display LaTeX -> MathML (`$...$`, `$$...$$`, ```` ```math ````), Mermaid -> SVG, Graphviz DOT -> SVG, YAML charts -> SVG, code fence metadata preservation, and relative link/asset rewriting via `collections:sources`.
+- **Built-in steps (19):** `data`, `frontmatter`, `git`, `permalink`, `collect`, `paginate`, `liquid`, `check-markdown`, `markdown`, `headings`, `check-code`, `highlight`, `layout`, `links`, `redirects`, `check-links`, `minisearch`, `sitemap`, `write`.
+- **Built-in HTTP dev server:** `serve` subcommand (`--port`, `--host`, `--drafts`/`--no-drafts`) serving generated output over `std.sys.Net`.

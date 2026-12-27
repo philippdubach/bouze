@@ -1,0 +1,121 @@
+namespace douze
+
+/// Pure-Blood declarative YAML `chart` fence renderer -> inline SVG (bar, line, pie).
+pub fn render_chart_svg(yaml_src: str, fallback_title: str) -> str {
+    let parsed_res = try { parse_yaml(yaml_src)? }
+    let .Ok(spec) = parsed_res else {
+        return "<svg role=\"img\" width=\"400\" height=\"80\" viewBox=\"0 0 400 80\"></svg>"
+    }
+
+    let chart_type = if spec.obj_get("type") is .Some(.Str(t)) { to_ascii_lower(t) } else { "bar" }
+    let title = if !fallback_title.is_empty() {
+        fallback_title.clone()
+    } else if spec.obj_get("title") is .Some(.Str(t)) {
+        t
+    } else {
+        "$chart_type chart"
+    }
+
+    let labels: Vec<str> = []
+    if spec.obj_get("labels") is .Some(.List(ls)) {
+        for l in ls { labels.push(l.to_display_str()) }
+    } else if spec.obj_get("x") is .Some(.List(ls)) {
+        for l in ls { labels.push(l.to_display_str()) }
+    }
+
+    let series_names: Vec<str> = []
+    let series_vals: Vec<Vec<f64>> = []
+    if spec.obj_get("series") is .Some(.List(ss)) {
+        for s in ss {
+            let sname = if s.obj_get("name") is .Some(.Str(n)) { n } else { "" }
+            let vals: Vec<f64> = []
+            if s.obj_get("values") is .Some(.List(vs)) {
+                for v in vs { vals.push(v.as_f64() ?? 0.0) }
+            } else if s.obj_get("data") is .Some(.List(vs)) {
+                for v in vs { vals.push(v.as_f64() ?? 0.0) }
+            }
+            series_names.push(move sname)
+            series_vals.push(move vals)
+        }
+    } else if spec.obj_get("data") is .Some(.List(vs)) {
+        let vals: Vec<f64> = []
+        for v in vs { vals.push(v.as_f64() ?? 0.0) }
+        series_names.push("")
+        series_vals.push(move vals)
+    }
+
+    let max_val: f64 = 1.0
+    for sv in series_vals {
+        for v in sv {
+            if v > max_val { max_val = v }
+        }
+    }
+
+    let w: u64 = 640
+    let h: u64 = 360
+    let pad_l: u64 = 56
+    let pad_r: u64 = 24
+    let pad_t: u64 = 36
+    let pad_b: u64 = 48
+    let plot_w = w - pad_l - pad_r
+    let plot_h = h - pad_t - pad_b
+    let palette: Vec<str> = ["#2563eb", "#16a34a", "#ea580c", "#9333ea", "#0891b2", "#dc2626"]
+
+    let out = std.bytes.Bytes.with_capacity(2048)
+    out.push_str("<svg role=\"img\" aria-label=\"${html_encode(title)}\" width=\"$w\" height=\"$h\" viewBox=\"0 0 $w $h\" font-family=\"Helvetica, Arial, sans-serif\">")
+    // Axes
+    let axis_y = pad_t + plot_h
+    out.push_str("<line x1=\"$pad_l\" y1=\"$pad_t\" x2=\"$pad_l\" y2=\"$axis_y\" stroke=\"currentColor\" stroke-opacity=\"0.35\"/>")
+    out.push_str("<line x1=\"$pad_l\" y1=\"$axis_y\" x2=\"${w - pad_r}\" y2=\"$axis_y\" stroke=\"currentColor\" stroke-opacity=\"0.35\"/>")
+
+    let n_pts: u64 = labels.len()
+    if n_pts == 0 && !series_vals.is_empty() {
+        n_pts = series_vals[0].len()
+    }
+    if n_pts > 0 {
+        let slot_w = plot_w / n_pts
+        let n_series = std.num.max(series_vals.len(), 1u64)
+
+        if chart_type == "line" || chart_type == "area" {
+            for si in 0..series_vals.len() {
+                let col = palette[si % palette.len()]
+                let pts = std.bytes.Bytes.new()
+                for pi in 0..series_vals[si].len() {
+                    let cx = pad_l + pi * slot_w + slot_w / 2
+                    let ratio = series_vals[si][pi] / max_val
+                    let bh = (ratio * plot_h.to_f64()).to_u64()
+                    let cy = axis_y - std.num.min(bh, plot_h)
+                    if pi > 0 { pts.push_byte(' ') }
+                    pts.push_str("$cx,$cy")
+                }
+                let pts_str = pts.to_str() ?? ""
+                out.push_str("<polyline fill=\"none\" stroke=\"$col\" stroke-width=\"2.5\" points=\"$pts_str\"/>")
+            }
+        } else {
+            // Bar chart
+            let inner_w = if slot_w > 12 { slot_w - 12 } else { slot_w }
+            let bar_w = std.num.max(inner_w / n_series, 4u64)
+            for si in 0..series_vals.len() {
+                let col = palette[si % palette.len()]
+                for pi in 0..series_vals[si].len() {
+                    let ratio = series_vals[si][pi] / max_val
+                    let bh = (ratio * plot_h.to_f64()).to_u64()
+                    let clamped = std.num.min(bh, plot_h)
+                    let bx = pad_l + pi * slot_w + 6 + si * bar_w
+                    let by = axis_y - clamped
+                    out.push_str("<rect x=\"$bx\" y=\"$by\" width=\"${if bar_w > 2 { bar_w - 2 } else { bar_w }}\" height=\"$clamped\" fill=\"$col\" rx=\"2\"/>")
+                }
+            }
+        }
+
+        // X labels
+        for pi in 0..labels.len() {
+            let lx = pad_l + pi * slot_w + slot_w / 2
+            let ly = axis_y + 20
+            out.push_str("<text x=\"$lx\" y=\"$ly\" text-anchor=\"middle\" font-size=\"12\" fill=\"currentColor\">${html_encode(labels[pi])}</text>")
+        }
+    }
+
+    out.push_str("</svg>")
+    out.to_str() ?? ""
+}

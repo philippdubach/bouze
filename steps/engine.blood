@@ -1,0 +1,510 @@
+namespace douze
+
+pub struct BuildSummary {
+    pub steps_run: u64,
+    pub files_written: u64,
+    pub elapsed_ms: u64,
+    pub output_dir: str,
+}
+
+/// Execute a full Douze build for the given `BuildOptions`.
+pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { DouzeError } {
+    let total_timer = std.time.Timer.start()
+    let source_dir = opts.source_dir.clone()
+
+    // 1. Load workflow file (`-w` or `<source>/douze.yml`) or DefaultWorkflow
+    let wf_path = if !opts.workflow_file.is_empty() {
+        opts.workflow_file.clone()
+    } else {
+        let candidate = std.path.join(source_dir, "douze.yml")
+        let exists = try { std.sys.Fs.exists(candidate)? } catch { _ => false }
+        if exists { candidate } else { "" }
+    }
+
+    let loaded = if !wf_path.is_empty() {
+        let yaml_text = try { std.sys.Fs.read_text(wf_path)? } catch {
+            std.sys.IoError { .. } => fail err("cannot read workflow file '$wf_path'")
+            std.Malformed { .. } => fail err("workflow file '$wf_path' is not valid UTF-8")
+        }
+        load_workflow_yaml(yaml_text, wf_path)?
+    } else {
+        let s = SiteOptions.default()
+        LoadedWorkflow {
+            site: s.clone(),
+            markdown: MarkdownOptions.default(),
+            workflow: default_workflow(s),
+        }
+    }
+
+    if opts.print_workflow {
+        let y = workflow_to_yaml(loaded.workflow)
+        try { std.sys.Stdio.write_out(y)? } catch { _ => {} }
+        return BuildSummary { steps_run: 0, files_written: 0, elapsed_ms: total_timer.elapsed_ms(), output_dir: "" }
+    }
+
+    let output_dir = if !opts.output_dir.is_empty() {
+        opts.output_dir.clone()
+    } else if loaded.site.output_folder.starts_with("/") {
+        loaded.site.output_folder.clone()
+    } else {
+        std.path.join(source_dir, loaded.site.output_folder)
+    }
+
+    // Determine skip_rel if output_dir is inside source_dir
+    let skip_rel = if !loaded.site.output_folder.starts_with("/") && opts.output_dir.is_empty() {
+        loaded.site.output_folder.clone()
+    } else {
+        ""
+    }
+
+    // 2. Discover all source files on disk
+    let disk_files = try { walk_source_dir(source_dir, skip_rel)? } catch {
+        e => fail err("cannot scan source directory '$source_dir': $e")
+    }
+
+    // 3. Preload and pre-parse `_includes/` templates once into indexed zero-copy storage.
+    // Source `.md` texts for `collect` are captured once when steps read disk inputs (avoiding double reads).
+    let has_collect = false
+    for s in loaded.workflow.steps {
+        if s.enabled && s.uses == "collect" {
+            has_collect = true
+            break
+        }
+    }
+    let includes: Map<str, str> = Map.new()
+    let parsed_includes: Vec<ParsedInclude> = []
+    let parsed_include_idx: Map<str, u64> = Map.new()
+    let inc_dir = loaded.site.includes_folder
+    for df in disk_files {
+        if vpath_in_dir(df.vpath, inc_dir) {
+            let rel = vpath_strip_root(df.vpath, inc_dir)
+            let key = if rel.starts_with("/") { rel[1..rel.len()].clone() } else { rel }
+            let txt_opt: Option<str> = try { std.sys.Fs.read_text(df.abs_path)? }
+            if txt_opt is .Some(txt) {
+                let fm_res = try { split_frontmatter(txt)? }
+                if fm_res is .Ok(fm) {
+                    let has_liq = has_liquid_syntax(fm.body)
+                    if has_liq {
+                        let p_res = try { parse_liquid(fm.body)? }
+                        if p_res is .Ok(parsed) {
+                            let pidx = parsed_includes.len()
+                            parsed_includes.push(ParsedInclude {
+                                body: fm.body,
+                                has_liquid: true,
+                                stmts: move parsed.stmts,
+                            })
+                            parsed_include_idx.insert(key.clone(), pidx)
+                        }
+                    } else {
+                        let pidx = parsed_includes.len()
+                        parsed_includes.push(ParsedInclude {
+                            body: fm.body,
+                            has_liquid: false,
+                            stmts: [],
+                        })
+                        parsed_include_idx.insert(key.clone(), pidx)
+                    }
+                }
+                includes.insert(move key, move txt)
+            }
+        }
+    }
+
+    let build_date = match opts.date {
+        .Some(d) => d
+        .None => DateTimeOffset.from_timestamp(std.sys.Clock.wall())
+    }
+
+    let ctx = BuildContext {
+        source_dir,
+        output_dir,
+        site: loaded.site.clone(),
+        markdown: loaded.markdown.clone(),
+        build_date,
+        drafts: opts.drafts,
+        quiet: opts.quiet,
+        verbose: opts.verbose,
+        parallelism: opts.parallelism,
+        disk_files: move disk_files,
+        includes: move includes,
+        parsed_includes: move parsed_includes,
+        parsed_include_idx: move parsed_include_idx,
+        source_texts: Map.new(),
+        collection_indices: [],
+        collection_index_ids: Map.new(),
+        redirect_froms: [],
+        redirect_prefixes: [],
+    }
+
+    // 4. Topological order + downstream consumer reference counts so intermediate step buffers
+    // are moved directly and freed as soon as their last consumer finishes.
+    let wf = loaded.workflow
+    let order = topo_sort_steps(wf)?
+    let n = wf.steps.len()
+
+    let step_files: Vec<Vec<VirtualFile>> = []
+    let step_scopes: Vec<ScopeSet> = []
+    let remaining_consumers: Vec<u64> = []
+    let name_to_idx: Map<str, u64> = Map.new()
+    for i in 0..n {
+        step_files.push([])
+        step_scopes.push(ScopeSet.empty())
+        remaining_consumers.push(0u64)
+        name_to_idx.insert(wf.steps[i].name.clone(), i)
+    }
+    for step_idx in order {
+        let def = wf.steps[step_idx]
+        if !def.enabled { continue }
+        for dep_name in def.needs {
+            if name_to_idx.lookup(dep_name) is .Some(dep_i) {
+                remaining_consumers[dep_i] = remaining_consumers[dep_i] + 1
+            }
+        }
+    }
+
+    let base_scopes = ScopeSet.from_settings(ctx.site.to_settings_node())
+    let total_written: u64 = 0
+    let steps_run: u64 = 0
+
+    for step_idx in order {
+        let def = wf.steps[step_idx]
+        if !def.enabled {
+            continue
+        }
+        let step_timer = std.time.Timer.start()
+
+        // Merge scopes from needs (earlier `needs` in list have higher precedence, merged over base_scopes)
+        let scopes = base_scopes.clone()
+        let k = def.needs.len()
+        while k > 0 {
+            k = k - 1
+            if name_to_idx.lookup(def.needs[k]) is .Some(dep_i) {
+                scopes.merge_over(step_scopes[dep_i])
+            }
+        }
+
+        // Check if this step is a read-only step with zero disk inputs and at most one non-empty upstream dep:
+        // if so, borrow `step_files[dep_i]` directly without cloning thousands of VirtualFiles!
+        let is_readonly = def.uses == "collect"
+            || def.uses == "sitemap"
+            || def.uses == "redirects"
+            || def.uses == "check-links"
+            || def.uses == "minisearch"
+
+        let single_borrow_dep: Option<u64> = .None
+        if is_readonly && def.inputs.is_empty() {
+            let non_empty_count: u64 = 0
+            let found_dep: u64 = 0
+            for dep_name in def.needs {
+                if name_to_idx.lookup(dep_name) is .Some(dep_i) {
+                    if !step_files[dep_i].is_empty() {
+                        non_empty_count = non_empty_count + 1
+                        found_dep = dep_i
+                    }
+                }
+            }
+            if non_empty_count == 1u64 {
+                single_borrow_dep = .Some(found_dep)
+            }
+        }
+
+        let res = StepResult.files_only([])
+        let file_count: u64 = 0
+
+        if single_borrow_dep is .Some(bdep) {
+            file_count = step_files[bdep].len()
+            match def.uses {
+                "collect" => {
+                    res = run_collect_step(def, step_files[bdep], scopes, ctx)?
+                    if res.site_scope is .Some(ss) {
+                        index_collected_lists(ss.values, mut ctx.collection_indices, mut ctx.collection_index_ids)
+                    }
+                }
+                "redirects" => {
+                    res = run_redirects_step(def, step_files[bdep], scopes, mut ctx)?
+                    file_count = res.files.len()
+                }
+                "check-links" => {
+                    res = run_check_links_step(def, step_files[bdep], ctx)?
+                }
+                "minisearch" => {
+                    res = run_minisearch_step(def, step_files[bdep], scopes, ctx.parallelism)?
+                    file_count = res.files.len()
+                }
+                "sitemap" => {
+                    res = run_sitemap_step(def, step_files[bdep], scopes, ctx)?
+                    file_count = res.files.len()
+                }
+                _ => {}
+            }
+            // Decrement consumer counts and immediately release any finished upstream buffers
+            for dep_name in def.needs {
+                if name_to_idx.lookup(dep_name) is .Some(dep_i) {
+                    if remaining_consumers[dep_i] > 0u64 {
+                        remaining_consumers[dep_i] = remaining_consumers[dep_i] - 1
+                        if remaining_consumers[dep_i] == 0u64 {
+                            step_files[dep_i] = []
+                            step_scopes[dep_i] = ScopeSet.empty()
+                        }
+                    }
+                }
+            }
+        } else {
+            // Gather input files from `inputs` globs (read in parallel from disk) + `needs` steps
+            let incoming: Vec<VirtualFile> = if !def.inputs.is_empty() {
+                load_disk_inputs_par(def.inputs, ctx.disk_files, ctx.parallelism, has_collect, mut ctx.source_texts)?
+            } else {
+                []
+            }
+
+            // Move upstream step files when this is their last consumer; clone only when another step still needs them.
+            for dep_name in def.needs {
+                if name_to_idx.lookup(dep_name) is .Some(dep_i) {
+                    let is_last = false
+                    if remaining_consumers[dep_i] > 0u64 {
+                        remaining_consumers[dep_i] = remaining_consumers[dep_i] - 1
+                        if remaining_consumers[dep_i] == 0u64 {
+                            is_last = true
+                        }
+                    }
+                    if is_last {
+                        let taken = std.mem.take(mut step_files[dep_i])
+                        step_scopes[dep_i] = ScopeSet.empty()
+                        if incoming.is_empty() {
+                            incoming = move taken
+                        } else {
+                            for f in move taken {
+                                incoming.push(move f)
+                            }
+                        }
+                    } else {
+                        for f in step_files[dep_i] {
+                            incoming.push(f.clone())
+                        }
+                    }
+                }
+            }
+
+            // Execute step
+            file_count = incoming.len()
+            match def.uses {
+                "data" => {
+                    res = run_data_step(def, incoming, ctx)?
+                }
+                "frontmatter" => {
+                    res = run_frontmatter_step(def, move incoming, scopes, ctx)?
+                }
+                "git" => {
+                    res = run_git_step(def, move incoming, ctx)?
+                }
+                "permalink" => {
+                    res = run_permalink_step(def, move incoming, scopes, ctx)?
+                }
+                "collect" => {
+                    res = run_collect_step(def, incoming, scopes, ctx)?
+                    if res.site_scope is .Some(ss) {
+                        index_collected_lists(ss.values, mut ctx.collection_indices, mut ctx.collection_index_ids)
+                    }
+                }
+                "paginate" => {
+                    res = run_paginate_step(def, move incoming, scopes, ctx)?
+                }
+                "liquid" => {
+                    res = run_liquid_step(def, move incoming, scopes, ctx)?
+                }
+                "check-markdown" => {
+                    res = run_check_markdown_step(def, move incoming, ctx.parallelism)?
+                }
+                "markdown" => {
+                    res = run_markdown_step(def, move incoming, scopes, ctx)?
+                }
+                "headings" => {
+                    res = run_headings_step_par(def, move incoming, ctx.parallelism)?
+                }
+                "check-code" => {
+                    res = run_check_code_step(def, move incoming, ctx.parallelism)?
+                }
+                "highlight" => {
+                    res = run_highlight_step_par(def, move incoming, ctx.parallelism)?
+                }
+                "layout" => {
+                    res = run_layout_step(def, move incoming, scopes, ctx)?
+                }
+                "links" => {
+                    res = run_links_step_par(def, move incoming, ctx)?
+                }
+                "redirects" => {
+                    res = run_redirects_step(def, incoming, scopes, mut ctx)?
+                    file_count = res.files.len()
+                }
+                "check-links" => {
+                    res = run_check_links_step(def, incoming, ctx)?
+                }
+                "minisearch" => {
+                    res = run_minisearch_step(def, incoming, scopes, ctx.parallelism)?
+                    file_count = res.files.len()
+                }
+                "sitemap" => {
+                    res = run_sitemap_step(def, incoming, scopes, ctx)?
+                    file_count = res.files.len()
+                }
+                "write" => {
+                    let (wr, wcount) = run_write_step(def, move incoming, ctx)?
+                    res = move wr
+                    total_written = total_written + wcount
+                    file_count = wcount
+                }
+                _ => {
+                    res = StepResult.files_only(move incoming)
+                }
+            }
+        }
+
+        // Propagate step's outputs & scopes ONLY if at least one downstream step depends on this step
+        if remaining_consumers[step_idx] > 0u64 {
+            let out_scopes = scopes
+            if !res.folder_scopes.is_empty() {
+                out_scopes.add_folders(move res.folder_scopes)
+            }
+            if res.site_scope is .Some(ss) {
+                out_scopes.add_site(ss.source, move ss.values)
+            }
+            if res.default_scope is .Some(ds) {
+                out_scopes.set_default(move ds)
+            }
+            step_files[step_idx] = move res.files
+            step_scopes[step_idx] = move out_scopes
+        }
+        steps_run = steps_run + 1
+
+        if !ctx.quiet {
+            let ms = step_timer.elapsed_ms()
+            let sec_whole = ms / 1000
+            let sec_frac = (ms % 1000) / 10
+            let frac_str = if sec_frac < 10 { "0$sec_frac" } else { "$sec_frac" }
+            let line = "✓ ${def.name}   $file_count files   $sec_whole.$frac_str s\n"
+            try { std.sys.Stdio.write_out(line)? } catch { _ => {} }
+        }
+    }
+
+    let elapsed = total_timer.elapsed_ms()
+    if !ctx.quiet {
+        let sec_whole = elapsed / 1000
+        let sec_frac = (elapsed % 1000) / 10
+        let frac_str = if sec_frac < 10 { "0$sec_frac" } else { "$sec_frac" }
+        let msg = "Build succeeded: $steps_run steps, $total_written files written in $sec_whole.$frac_str s\n"
+        try { std.sys.Stdio.write_out(msg)? } catch { _ => {} }
+    }
+
+    BuildSummary { steps_run, files_written: total_written, elapsed_ms: elapsed, output_dir: ctx.output_dir }
+}
+
+/// Match `input_globs` against `disk_files` and read matched files in parallel across workers via `std.sys.Fs`.
+/// When `capture_md_sources` is true, records raw `.md` texts into `source_texts` in the same read pass.
+priv fn load_disk_inputs_par(
+    input_globs: Vec<str>,
+    disk_files: Vec<DiskFile>,
+    parallelism: u64,
+    capture_md_sources: bool,
+    mut source_texts: Map<str, str>,
+) -> Vec<VirtualFile> needs { std.sys.Fs, std.tasks.Tasks } fails { DouzeError } {
+    let gs = GlobSet.parse(input_globs)
+    let matched: Vec<u64> = []
+    for i in 0..disk_files.len() {
+        if gs.is_match(disk_files[i].vpath) {
+            matched.push(i)
+        }
+    }
+    let m = matched.len()
+    if m == 0u64 {
+        return []
+    }
+
+    let workers = effective_workers(parallelism, m, 32u64)
+    let files: Vec<VirtualFile> = if workers <= 1u64 {
+        let out: Vec<VirtualFile> = []
+        for idx in matched {
+            let vf = read_one_disk_file(disk_files[idx])?
+            out.push(move vf)
+        }
+        move out
+    } else {
+        let batches = std.tasks.run_workers(workers, |wid| {
+            let (s, e) = worker_range(wid, workers, m)
+            let local_files: Vec<VirtualFile> = []
+            for k in s..e {
+                let r = try { read_one_disk_file(disk_files[matched[k]])? }
+                match move r {
+                    .Ok(vf) => local_files.push(move vf)
+                    .Err(ev) => return (local_files, Option.Some(ev.msg.clone()))
+                }
+            }
+            (local_files, Option.None)
+        })
+        let combined: Vec<VirtualFile> = []
+        for batch in move batches {
+            if batch.1 is .Some(msg) {
+                fail err(msg)
+            }
+            for vf in move batch.0 {
+                combined.push(move vf)
+            }
+        }
+        move combined
+    }
+
+    if capture_md_sources {
+        for f in files {
+            if !f.is_binary && vpath_ext(f.path) == ".md" && !source_texts.contains(f.path) {
+                source_texts.insert(f.path.clone(), f.text.clone())
+            }
+        }
+    }
+
+    move files
+}
+
+priv fn read_one_disk_file(df: DiskFile) -> VirtualFile needs { std.sys.Fs } fails { DouzeError } {
+    let meta = Metadata.new(vpath_get_dir(df.vpath))
+    if is_text_path(df.vpath) {
+        let txt = try { std.sys.Fs.read_text(df.abs_path)? } catch {
+            std.sys.IoError { .. } => fail err("cannot read '${df.abs_path}'")
+            std.Malformed { .. } => fail err("file '${df.abs_path}' is not valid UTF-8")
+        }
+        VirtualFile.from_text(df.vpath, df.vpath, txt, move meta, .Some(df.mtime))
+    } else {
+        let raw = try { std.sys.Fs.read(df.abs_path)? } catch {
+            e => fail err("cannot read '${df.abs_path}': $e")
+        }
+        VirtualFile.from_bytes(df.vpath, df.vpath, move raw, move meta, .Some(df.mtime))
+    }
+}
+
+priv fn index_collected_lists(
+    values: Node,
+    mut indices: Vec<Map<str, u64>>,
+    mut index_ids: Map<str, u64>,
+) {
+    let .Obj(top_entries) = values else { return }
+    for te in top_entries {
+        if te.value is .Obj(colls) {
+            for ce in colls {
+                if ce.value is .List(items) && !items.is_empty() {
+                    let sig = collection_sig(items)
+                    if !index_ids.contains(sig) {
+                        let m: Map<str, u64> = Map.new()
+                        for i in 0..items.len() {
+                            let u = collection_item_url(items[i])
+                            if !u.is_empty() && !m.contains(u) {
+                                m.insert(move u, i)
+                            }
+                        }
+                        let cid = indices.len()
+                        indices.push(move m)
+                        index_ids.insert(move sig, cid)
+                    }
+                }
+            }
+        }
+    }
+}

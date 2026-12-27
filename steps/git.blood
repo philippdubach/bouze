@@ -1,0 +1,243 @@
+namespace douze
+
+priv struct GitAuthorCount {
+    pub name: str,
+    pub email: str,
+    pub commits: u64,
+}
+
+priv struct GitFileInfo {
+    pub updated: DateTimeOffset,
+    pub created: DateTimeOffset,
+    pub commit: str,
+    pub authors: Vec<GitAuthorCount>,
+}
+
+/// `uses: git`: populates `page.updated`, `page.created`, `page.commit`, `page.uncommitted`, and `page.authors`
+/// from the repository's Git history, respecting `with.ignore-authors`.
+pub fn run_git_step(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+    ctx: BuildContext,
+) -> StepResult needs { std.sys.Process, std.sys.Fs } fails { DouzeError } {
+    let default_match = GlobSet.parse(["**/*.{md,html,liquid}"])
+    let match_set = if def.match_globs.is_empty() { default_match } else { GlobSet.parse(def.match_globs) }
+
+    let ignore_patterns: Vec<str> = ["*[bot]"]
+    if def.with_opts.obj_get("ignore-authors") is .Some(ig) {
+        ignore_patterns = []
+        match ig {
+            .Str(s) => ignore_patterns.push(s.clone())
+            .List(xs) => {
+                for x in xs {
+                    if x is .Str(s) { ignore_patterns.push(s.clone()) }
+                }
+            }
+            _ => {}
+        }
+    }
+    let date_override = if def.with_opts.obj_get("date") is .Some(.Str(s)) { s } else { "" }
+
+    // Discover git repo root & prefix from ctx.source_dir
+    let (repo_root, repo_prefix, dirty_set, history_map) = load_git_repo_info(ctx.source_dir)
+
+    let out: Vec<VirtualFile> = []
+    for f in move files {
+        if !match_set.is_match(f.path) || f.source_path.is_empty() {
+            out.push(move f)
+            continue
+        }
+        let rel_src = if f.source_path.starts_with("/") { f.source_path[1..f.source_path.len()].clone() } else { f.source_path.clone() }
+        let git_path = if repo_prefix.is_empty() { rel_src } else { "$repo_prefix$rel_src" }
+        let is_dirty = dirty_set.contains(git_path)
+        let hist_opt = history_map.lookup(git_path)
+
+        let meta = f.metadata
+        let page_obj = match meta.get_own("page") {
+            .Some(existing) if existing is .Obj(_) => move existing
+            _ => Node.empty_obj()
+        }
+        let fallback_dt = f.mtime ?? ctx.build_date
+        let is_committed = (hist_opt is .Some(_)) && !is_dirty
+
+        let authors_list: Vec<Node> = []
+        if hist_opt is .Some(info) {
+            page_obj.obj_set("updated", .Date(if is_committed { info.updated } else { fallback_dt }))
+            page_obj.obj_set("created", .Date(info.created))
+            page_obj.obj_set("commit", .Str(info.commit.clone()))
+            page_obj.obj_set("uncommitted", .Bool(!is_committed))
+            // Sort authors by commits desc, then name asc, filtering ignored patterns
+            let filtered: Vec<GitAuthorCount> = []
+            for a in info.authors {
+                if !is_author_ignored(a.name, a.email, ignore_patterns) {
+                    filtered.push(a.clone())
+                }
+            }
+            filtered.sort_by { a, b =>
+                if a.commits > b.commits { .Less }
+                else if a.commits < b.commits { .Greater }
+                else { cmp_str(a.name, b.name) }
+            }
+            for a in filtered {
+                let ao = Node.empty_obj()
+                ao.obj_set("name", .Str(a.name.clone()))
+                ao.obj_set("commits", .Int(a.commits.to_i64()))
+                authors_list.push(move ao)
+            }
+        } else {
+            page_obj.obj_set("updated", .Date(fallback_dt))
+            page_obj.obj_set("created", .Date(fallback_dt))
+            page_obj.obj_set("uncommitted", .Bool(true))
+        }
+
+        page_obj.obj_set("authors", .List(move authors_list))
+        if date_override == "created" || date_override == "updated" {
+            if page_obj.obj_get(date_override) is .Some(d) {
+                page_obj.obj_set("date", move d)
+            }
+        }
+        meta.set("page", move page_obj)
+        out.push(VirtualFile { metadata: move meta, ..f })
+    }
+
+    let _ = repo_root
+    StepResult.files_only(move out)
+}
+
+priv fn run_git_cmd(cwd: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: "git",
+        args: args.clone(),
+        cwd: cwd.clone(),
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 30_000_000_000u64,
+    }
+    let res = try { std.sys.Process.run_status(cmd)? }
+    match res {
+        .Ok(out) => {
+            if out.status is .Code { code: 0 } {
+                .Some(out.stdout)
+            } else {
+                .None
+            }
+        }
+        .Err(_) => .None
+    }
+}
+
+priv fn load_git_repo_info(source_dir: str) -> (str, str, Set<str>, Map<str, GitFileInfo>) needs { std.sys.Process } {
+    let empty_dirty: Set<str> = Set.new()
+    let empty_hist: Map<str, GitFileInfo> = Map.new()
+
+    let .Some(root_raw) = run_git_cmd(source_dir, ["rev-parse", "--show-toplevel"]) else {
+        return ("", "", empty_dirty, empty_hist)
+    }
+    let repo_root = root_raw.trim()
+    let prefix_raw = run_git_cmd(source_dir, ["rev-parse", "--show-prefix"]) ?? ""
+    let repo_prefix = prefix_raw.trim()
+
+    // Check dirty/untracked files
+    let dirty: Set<str> = Set.new()
+    if run_git_cmd(repo_root, ["status", "--porcelain", "-uall"]) is .Some(st_out) {
+        for line in st_out.lines() {
+            if line.len() > 3 {
+                let p = line[3..line.len()].trim()
+                if p.contains(" -> ") {
+                    let parts = p.split(" -> ")
+                    if parts.len() >= 2 {
+                        dirty.insert(parts[1].clone())
+                    }
+                } else {
+                    dirty.insert(move p)
+                }
+            }
+        }
+    }
+
+    // Read git log once for files under repo_prefix (single fast process!)
+    let log_args: Vec<str> = ["log", "--format=DZ_COMMIT|%H|%aI|%aN|%aE", "--name-only", "--no-renames"]
+    if !repo_prefix.is_empty() {
+        log_args.push("--")
+        log_args.push(repo_prefix.clone())
+    }
+    let hist: Map<str, GitFileInfo> = Map.new()
+    let .Some(log_out) = run_git_cmd(repo_root, log_args) else {
+        return (repo_root, repo_prefix, dirty, hist)
+    }
+
+    let cur_hash = ""
+    let cur_dt = DateTimeOffset.from_unix(0i64, 0i32)
+    let cur_author = ""
+    let cur_email = ""
+    let in_commit = false
+
+    for raw_line in log_out.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() {
+            continue
+        }
+        if line.starts_with("DZ_COMMIT|") {
+            let parts = line.split("|")
+            if parts.len() >= 5 {
+                cur_hash = parts[1].clone()
+                let parsed_dt = parse_datetime(parts[2]) ?? DateTimeOffset.from_unix(0i64, 0i32)
+                cur_dt = DateTimeOffset.from_unix(parsed_dt.unix_sec, 0i32)
+                cur_author = parts[3].clone()
+                cur_email = parts[4].clone()
+                in_commit = true
+            }
+            continue
+        }
+        if !in_commit {
+            continue
+        }
+        let path = line
+        if hist.lookup(path) is .Some(existing) {
+            let info = existing
+            // Older commit updates `created`
+            if cur_dt.unix_sec < info.created.unix_sec {
+                info.created = cur_dt
+            }
+            // Increment author count
+            let found_a = false
+            for a in mut info.authors {
+                if a.name == cur_author {
+                    a.commits = a.commits + 1
+                    found_a = true
+                    break
+                }
+            }
+            if !found_a {
+                info.authors.push(GitAuthorCount { name: cur_author.clone(), email: cur_email.clone(), commits: 1 })
+            }
+            hist.insert(path.clone(), move info)
+        } else {
+            // First seen commit (newest) sets `updated`, `created`, and `commit`
+            let info = GitFileInfo {
+                updated: cur_dt,
+                created: cur_dt,
+                commit: cur_hash.clone(),
+                authors: [GitAuthorCount { name: cur_author.clone(), email: cur_email.clone(), commits: 1 }],
+            }
+            hist.insert(path.clone(), move info)
+        }
+    }
+
+    (repo_root, repo_prefix, dirty, hist)
+}
+
+priv fn is_author_ignored(name: str, email: str, patterns: Vec<str>) -> bool {
+    for pat in patterns {
+        if simple_wildcard_match(pat, name) || simple_wildcard_match(pat, email) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn simple_wildcard_match(pat: str, text: str) -> bool {
+    let p = to_ascii_lower(pat)
+    let t = to_ascii_lower(text)
+    glob_match_str(p, t)
+}

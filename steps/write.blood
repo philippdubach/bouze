@@ -1,0 +1,169 @@
+namespace douze
+
+/// `uses: write`: writes all incoming virtual files to `ctx.output_dir`, creating parent directories and
+/// writing files in parallel across workers via `std.sys.Fs`.
+pub fn run_write_step(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+    ctx: BuildContext,
+) -> (StepResult, u64) needs { std.sys.Fs, std.tasks.Tasks } fails { DouzeError } {
+    let custom_match = !def.match_globs.is_empty()
+    let match_set = GlobSet.parse(def.match_globs)
+
+    // Deduplicate by output path (last wins or identical path written once)
+    let seen: Map<str, u64> = Map.new()
+    let dedup: Vec<VirtualFile> = []
+    for f in move files {
+        if custom_match && !match_set.is_match(f.path) {
+            continue
+        }
+        if seen.lookup(f.path) is .Some(idx) {
+            dedup[idx] = move f
+        } else {
+            let idx = dedup.len()
+            seen.insert(f.path.clone(), idx)
+            dedup.push(move f)
+        }
+    }
+
+    // Pre-compute target output paths and deduplicate parent directories
+    let out_paths: Vec<str> = []
+    let seen_parents: Set<str> = Set.new()
+    let parent_dirs: Vec<str> = []
+    let seen_ancestors: Set<str> = Set.new()
+    let ancestor_dirs: Vec<str> = []
+
+    for i in 0..dedup.len() {
+        let p = dedup[i].path
+        let rel = if p.starts_with("/") { p[1..p.len()].clone() } else { p.clone() }
+        if rel.is_empty() {
+            out_paths.push("")
+            continue
+        }
+        let out_path = std.path.join(ctx.output_dir, rel)
+        let parent_res: Option<str> = try { std.path.parent(out_path)? }
+        if parent_res is .Some(pdir) && !pdir.is_empty() && !seen_parents.contains(pdir) {
+            seen_parents.insert(pdir.clone())
+            let gp_res: Option<str> = try { std.path.parent(pdir)? }
+            if gp_res is .Some(gp) && !gp.is_empty() && !seen_ancestors.contains(gp) {
+                seen_ancestors.insert(gp.clone())
+                ancestor_dirs.push(move gp)
+            }
+            parent_dirs.push(move pdir)
+        }
+        out_paths.push(move out_path)
+    }
+
+    // Create output root and all ancestor (non-leaf) directories first so leaf dir creation has no parent contention.
+    if !dedup.is_empty() {
+        try { std.sys.Fs.make_dir_all(ctx.output_dir)? } catch {
+            e => fail err("write: cannot create directory '${ctx.output_dir}': $e")
+        }
+        for adir in ancestor_dirs {
+            try { std.sys.Fs.make_dir_all(adir)? } catch {
+                e => fail err("write: cannot create directory '$adir': $e")
+            }
+        }
+    }
+
+    // Create remaining leaf directories via single-syscall mkdir (falling back to make_dir_all on EEXIST/nested parent)
+    let leaf_dirs: Vec<str> = []
+    for pdir in move parent_dirs {
+        if !seen_ancestors.contains(pdir) && pdir != ctx.output_dir {
+            leaf_dirs.push(move pdir)
+        }
+    }
+    let dir_workers = if seen_ancestors.len() >= 2u64 {
+        effective_workers(ctx.parallelism, leaf_dirs.len(), 64u64)
+    } else {
+        1u64
+    }
+    if dir_workers <= 1u64 {
+        for ldir in leaf_dirs {
+            let r = try { std.sys.Fs.create_dir_mode(ldir, 493u32)? }
+            if r is .Err(_) {
+                try { std.sys.Fs.make_dir_all(ldir)? } catch {
+                    e => fail err("write: cannot create directory '$ldir': $e")
+                }
+            }
+        }
+    } else {
+        let dir_errs = std.tasks.run_workers(dir_workers, |wid| {
+            let (s, e) = worker_range(wid, dir_workers, leaf_dirs.len())
+            for k in s..e {
+                let d = leaf_dirs[k]
+                let r1 = try { std.sys.Fs.create_dir_mode(d, 493u32)? }
+                if r1 is .Err(_) {
+                    let r2 = try { std.sys.Fs.make_dir_all(d)? }
+                    if r2 is .Err(ioe) {
+                        return Option.Some("write: cannot create directory '$d': $ioe")
+                    }
+                }
+            }
+            Option.None
+        })
+        for err_opt in dir_errs {
+            if err_opt is .Some(msg) {
+                fail err(msg)
+            }
+        }
+    }
+
+    // Write all deduplicated files in parallel across workers
+    let n = dedup.len()
+    let workers = effective_workers(ctx.parallelism, n, 32u64)
+    let written: u64 = 0
+    if workers <= 1u64 {
+        for i in 0..n {
+            let out_path = out_paths[i]
+            if out_path.is_empty() { continue }
+            if dedup[i].is_binary {
+                write_file_bytes_fast(out_path, dedup[i].bytes.view_of())?
+            } else {
+                write_file_bytes_fast(out_path, std.bytes.of_str(dedup[i].text))?
+            }
+            written = written + 1
+        }
+    } else {
+        let results = std.tasks.run_workers(workers, |wid| {
+            let (s, e) = worker_range(wid, workers, n)
+            let local_written: u64 = 0
+            for i in s..e {
+                let out_path = out_paths[i]
+                if out_path.is_empty() { continue }
+                let wr = if dedup[i].is_binary {
+                    try { write_file_bytes_fast(out_path, dedup[i].bytes.view_of())? }
+                } else {
+                    try { write_file_bytes_fast(out_path, std.bytes.of_str(dedup[i].text))? }
+                }
+                if wr is .Err(err_val) {
+                    return (0u64, Option.Some(err_val.msg.clone()))
+                }
+                local_written = local_written + 1
+            }
+            (local_written, Option.None)
+        })
+        for res in results {
+            if res.1 is .Some(msg) {
+                fail err(msg)
+            }
+            written = written + res.0
+        }
+    }
+
+    (StepResult.files_only(move dedup), written)
+}
+
+priv fn write_file_bytes_fast(path: str, data: [u8]) needs { std.sys.Fs } fails { DouzeError } {
+    let fd = try { std.sys.Fs.open(path, .Truncate)? } catch {
+        e => fail err("write: cannot open '$path': $e")
+    }
+    let wr_res = try { std.sys.Fs.write_all(fd, data)? }
+    let cl_res = try { std.sys.Fs.close(move fd)? }
+    if wr_res is .Err(e) {
+        fail err("write: cannot write '$path': $e")
+    }
+    if cl_res is .Err(e) {
+        fail err("write: cannot close '$path': $e")
+    }
+}

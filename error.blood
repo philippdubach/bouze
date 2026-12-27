@@ -1,0 +1,10 @@
+namespace douze
+
+@derive(Eq, Show)
+pub struct DouzeError {
+    pub msg: str,
+}
+
+pub fn err(msg: str) -> DouzeError {
+    DouzeError { msg: msg.clone() }
+}

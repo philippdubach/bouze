@@ -1,0 +1,233 @@
+namespace douze
+
+priv struct CollectItem {
+    pub node: Node,
+    pub date: DateTimeOffset,
+    pub path: str,
+    pub idx: u64,
+    pub url: str,
+    pub collection: Option<Node>,
+    pub tags: Option<Node>,
+}
+
+/// `uses: collect`: builds `collections.all`, `collections.<tag>`, `collections.urls`,
+/// and `collections:sources` (source `.md` path -> output URL for Markdown `.md` link rewriting).
+pub fn run_collect_step(
+    def: StepDefinition,
+    files: Vec<VirtualFile>,
+    scopes: ScopeSet,
+    _ctx: BuildContext,
+) -> StepResult fails { DouzeError } {
+    let name = if def.with_opts.obj_get("name") is .Some(.Str(s)) && !s.is_empty() { s } else { "collections" }
+    let include_content = def.with_opts.obj_get("content") == .Some(.Bool(true))
+    let default_pages = GlobSet.parse(["**/*.html", "**/*.md"])
+    let custom_match = !def.match_globs.is_empty()
+    let match_set = if custom_match { GlobSet.parse(def.match_globs) } else { default_pages }
+
+    let items: Vec<CollectItem> = []
+    let seen_sources: Set<str> = Set.new()
+    let source_entries: Vec<NodeEntry> = []
+    let folder_cache_idx: Map<str, u64> = Map.new()
+    let folder_cache_vals: Vec<Vec<NodeEntry>> = []
+
+    for i in 0..files.len() {
+        let f = files[i]
+        // Record source path -> output URL mapping for relative Markdown/image/file link rewriting
+        if name == "collections" && !f.source_path.is_empty() {
+            if !seen_sources.contains(f.source_path) {
+                seen_sources.insert(f.source_path.clone())
+                let val_str = if f.metadata.get_own("url") is .Some(.Str(u)) && !u.is_empty() {
+                    normalize_url(u)
+                } else {
+                    f.path.clone()
+                }
+                source_entries.push(NodeEntry { key: f.source_path.clone(), value: .Str(move val_str) })
+            }
+        }
+
+        if !match_set.is_match(f.path) {
+            continue
+        }
+
+        let (dt, dt_node) = resolve_collect_date(f.metadata, scopes)
+        // Item node: { data: <merged own + folder metadata>, date, url, inputPath }
+        let data_obj = build_item_data_obj_cached(f.metadata, scopes, mut folder_cache_idx, mut folder_cache_vals)
+        let item_entries: Vec<NodeEntry> = []
+        item_entries.push(NodeEntry { key: "data", value: move data_obj })
+        if dt_node is .Some(dn) {
+            item_entries.push(NodeEntry { key: "date", value: move dn })
+        }
+        let url_str = ""
+        if f.metadata.get_own("url") is .Some(.Str(u)) && !u.is_empty() {
+            url_str = u.clone()
+            item_entries.push(NodeEntry { key: "url", value: .Str(move u) })
+        }
+        let inp = if f.source_path.is_empty() { f.path.clone() } else { f.source_path.clone() }
+        item_entries.push(NodeEntry { key: "inputPath", value: .Str(move inp) })
+        if include_content && !f.is_binary {
+            item_entries.push(NodeEntry { key: "content", value: .Str(f.text.clone()) })
+        }
+        let item_node = Node.Obj(move item_entries)
+
+        let coll = scopes.resolve(f.metadata, "collection", .None)
+        let tags = scopes.resolve(f.metadata, "tags", .None)
+        items.push(CollectItem {
+            node: move item_node,
+            date: dt,
+            path: f.path.clone(),
+            idx: i,
+            url: move url_str,
+            collection: move coll,
+            tags: move tags,
+        })
+    }
+
+    // Sort by (date, path, idx)
+    items.sort_by { a, b =>
+        let dc = DateTimeOffset.cmp_instant(a.date, b.date)
+        if !(dc is .Equal) { return dc }
+        let pc = cmp_str(a.path, b.path)
+        if !(pc is .Equal) { return pc }
+        if a.idx < b.idx { .Less } else if a.idx > b.idx { .Greater } else { .Equal }
+    }
+
+    let all_list: Vec<Node> = []
+    let seen_urls: Set<str> = Set.new()
+    let url_entries: Vec<NodeEntry> = []
+    let tag_names: Vec<str> = []
+    let tag_to_idx: Map<str, u64> = Map.new()
+    let tag_vecs: Vec<Vec<Node>> = []
+
+    for it in move items {
+        if !it.url.is_empty() {
+            let norm = normalize_url(it.url)
+            if !seen_urls.contains(norm) {
+                seen_urls.insert(norm.clone())
+                url_entries.push(NodeEntry { key: move norm, value: it.node.clone() })
+            }
+        }
+        if it.collection is .Some(cn) {
+            for t in taxonomy_names(cn) {
+                add_to_tag_buckets(t, it.node.clone(), mut tag_names, mut tag_to_idx, mut tag_vecs)
+            }
+        }
+        if it.tags is .Some(tn) {
+            for t in taxonomy_names(tn) {
+                add_to_tag_buckets(t, it.node.clone(), mut tag_names, mut tag_to_idx, mut tag_vecs)
+            }
+        }
+        all_list.push(move it.node)
+    }
+
+    tag_names.sort_by { a, b => cmp_str(a, b) }
+
+    let coll_entries: Vec<NodeEntry> = []
+    coll_entries.push(NodeEntry { key: "all", value: .List(move all_list) })
+    for tn in tag_names {
+        if tag_to_idx.lookup(tn) is .Some(tidx) {
+            let list = std.mem.take(mut tag_vecs[tidx])
+            coll_entries.push(NodeEntry { key: tn.clone(), value: .List(move list) })
+        }
+    }
+    coll_entries.push(NodeEntry { key: "urls", value: .Obj(move url_entries) })
+
+    let val_entries: Vec<NodeEntry> = []
+    val_entries.push(NodeEntry { key: name.clone(), value: .Obj(move coll_entries) })
+    if name == "collections" && !source_entries.is_empty() {
+        val_entries.push(NodeEntry { key: "collections:sources", value: .Obj(move source_entries) })
+    }
+
+    StepResult {
+        files: [],
+        site_scope: .Some(SiteScope { source: "step:${def.name}", values: .Obj(move val_entries) }),
+        folder_scopes: [],
+        default_scope: .None,
+    }
+}
+
+priv fn add_to_tag_buckets(
+    tag: str,
+    move node: Node,
+    mut tag_names: Vec<str>,
+    mut tag_to_idx: Map<str, u64>,
+    mut tag_vecs: Vec<Vec<Node>>,
+) {
+    if tag_to_idx.lookup(tag) is .Some(idx) {
+        tag_vecs[idx].push(move node)
+    } else {
+        let idx = tag_vecs.len()
+        tag_names.push(tag.clone())
+        tag_to_idx.insert(tag.clone(), idx)
+        tag_vecs.push([move node])
+    }
+}
+
+/// Build an item's `data` object containing its own metadata plus inherited folder metadata so
+/// `post.data.title` or `a.data.title` resolves folder defaults (like `articles.yml` title!),
+/// caching the resolved folder chain per directory across items.
+priv fn build_item_data_obj_cached(
+    meta: Metadata,
+    scopes: ScopeSet,
+    mut folder_cache_idx: Map<str, u64>,
+    mut folder_cache_vals: Vec<Vec<NodeEntry>>,
+) -> Node {
+    let dir = vpath_dir(meta.directory)
+    let fidx = if folder_cache_idx.lookup(dir) is .Some(idx) {
+        idx
+    } else {
+        let merged = Node.empty_obj()
+        let dirs: Vec<str> = []
+        let cur = dir.clone()
+        while !cur.is_empty() {
+            dirs.push(cur.clone())
+            cur = vpath_parent(cur)
+        }
+        let j = dirs.len()
+        while j > 0 {
+            j = j - 1
+            let d = dirs[j]
+            for f in scopes.folders {
+                if f.directory == d {
+                    if f.values is .Obj(entries) {
+                        for e in entries {
+                            merged.obj_set(e.key, e.value.clone())
+                        }
+                    }
+                }
+            }
+        }
+        let f_entries = match move merged {
+            .Obj(es) => move es
+            _ => []
+        }
+        let next_idx = folder_cache_vals.len()
+        folder_cache_vals.push(move f_entries)
+        folder_cache_idx.insert(move dir, next_idx)
+        next_idx
+    }
+
+    let out = Node.Obj(folder_cache_vals[fidx].clone())
+    // Own metadata overrides folder metadata
+    if meta.own is .Obj(entries) {
+        for e in entries {
+            out.obj_set(e.key, e.value.clone())
+        }
+    }
+    out
+}
+
+priv fn resolve_collect_date(meta: Metadata, scopes: ScopeSet) -> (DateTimeOffset, Option<Node>) {
+    if scopes.resolve(meta, "date", .None) is .Some(dv) {
+        if dv.as_date() is .Some(dt) {
+            return (dt, .Some(.Date(dt)))
+        }
+    }
+    if scopes.resolve(meta, "page", .None) is .Some(pv) {
+        if pv.obj_get("date") is .Some(pdv) {
+            if pdv.as_date() is .Some(dt) {
+                return (dt, .Some(.Date(dt)))
+            }
+        }
+    }
+    (DateTimeOffset.min_value(), .None)
+}

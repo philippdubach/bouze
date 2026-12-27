@@ -1,0 +1,260 @@
+namespace douze
+
+/// `uses: links`: extracts HTML links (`href`, `src`, `poster`, `data-src`) and anchors (`id`) into file metadata
+/// and VirtualFile fields, optionally adding `base-path` from `site.url`.
+pub fn run_links_step(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+    ctx: BuildContext,
+) -> StepResult needs { std.tasks.Tasks } fails { DouzeError } {
+    run_links_step_par(def, move files, ctx)?
+}
+
+pub fn run_links_step_par(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+    ctx: BuildContext,
+) -> StepResult needs { std.tasks.Tasks } fails { DouzeError } {
+    let default_match = GlobSet.parse(["**/*.html"])
+    let match_set = if def.match_globs.is_empty() { default_match } else { GlobSet.parse(def.match_globs) }
+    let base_path = if def.with_opts.obj_get("base-path") == .Some(.Bool(true)) {
+        extract_url_path_prefix(ctx.site.url)
+    } else {
+        ""
+    }
+
+    let workers = effective_workers(ctx.parallelism, files.len(), 16u64)
+    if workers <= 1u64 {
+        for i in 0..files.len() {
+            process_links_file(mut files[i], match_set, base_path)
+        }
+    } else {
+        let cl = par_chunk_len(ctx.parallelism, workers, files.len())
+        std.tasks.par_for_chunks_mut(mut files, cl, |_, mut chunk| {
+            for j in 0..chunk.len() {
+                process_links_file(mut chunk[j], match_set, base_path)
+            }
+        })
+    }
+    StepResult.files_only(move files)
+}
+
+priv fn process_links_file(mut f: VirtualFile, match_set: GlobSet, base_path: str) {
+    if f.is_binary || !match_set.is_match(f.path) {
+        return
+    }
+    let (links, anchors, rewritten) = scan_html_links_and_anchors(f.text, base_path)
+    let link_nodes: Vec<Node> = []
+    for l in links {
+        link_nodes.push(Node.Obj([NodeEntry { key: "url", value: .Str(l.clone()) }]))
+    }
+    let anchor_nodes: Vec<Node> = []
+    for a in anchors {
+        anchor_nodes.push(.Str(a.clone()))
+    }
+    f.metadata.set("links", .List(move link_nodes))
+    f.metadata.set("anchors", .List(move anchor_nodes))
+    f.text = move rewritten
+    f.links = move links
+    f.anchors = move anchors
+}
+
+/// `uses: check-links`: verifies all internal links and fragment anchors across the site (and redirects).
+pub fn run_check_links_step(
+    def: StepDefinition,
+    files: Vec<VirtualFile>,
+    ctx: BuildContext,
+) -> StepResult fails { DouzeError } {
+    // Build set of all known output paths (both exact and normalized directory forms) and anchors per path
+    let known_paths: Set<str> = Set.new()
+    let anchors_by_path: Map<str, Set<str>> = Map.new()
+
+    for f in files {
+        known_paths.insert(f.path.clone())
+        let norm = normalize_url(f.path)
+        known_paths.insert(norm.clone())
+        if norm.ends_with("/") && norm.len() > 1 {
+            known_paths.insert(norm[0..norm.len() - 1].clone())
+        }
+        if !f.anchors.is_empty() {
+            let aset: Set<str> = Set.new()
+            for a in f.anchors {
+                aset.insert(a.clone())
+            }
+            anchors_by_path.insert(norm.clone(), aset.clone())
+            anchors_by_path.insert(f.path.clone(), move aset)
+        }
+    }
+
+    for rf in ctx.redirect_froms {
+        known_paths.insert(normalize_url(rf))
+    }
+
+    let errors: Vec<str> = []
+    for f in files {
+        if f.links.is_empty() { continue }
+        let page_dir = vpath_get_dir(f.path)
+        for raw_url in f.links {
+            if is_external_or_special(raw_url) { continue }
+            let (path_part, frag) = split_url_fragment(raw_url)
+            let target = if path_part.is_empty() {
+                normalize_url(f.path)
+            } else if path_part.starts_with("/") {
+                normalize_url(vpath_normalize(path_part, path_part.ends_with("/")))
+            } else {
+                normalize_url(vpath_join(page_dir, path_part))
+            }
+            // Strip query string if any
+            let qpos: Option<u64> = try { target.find("?")? }
+            if qpos is .Some(qp) {
+                target = target[0..qp].clone()
+            }
+            let exists = known_paths.contains(target) || matches_redirect_prefix(target, ctx.redirect_prefixes)
+            if !exists {
+                errors.push("${f.path}: broken link '$raw_url' (resolved to '$target')")
+            } else if !frag.is_empty() && anchors_by_path.lookup(target) is .Some(aset) {
+                if !aset.contains(frag) {
+                    errors.push("${f.path}: broken anchor '#$frag' on '$target'")
+                }
+            }
+        }
+    }
+
+    if !errors.is_empty() {
+        let preview = if errors.len() > 10 {
+            let first10: Vec<str> = []
+            for i in 0..10 { first10.push(errors[i].clone()) }
+            "${std.text.join(first10, "\n")}\n... and ${errors.len() - 10} more broken link(s)"
+        } else {
+            std.text.join(errors, "\n")
+        }
+        fail err("check-links: ${errors.len()} broken link(s):\n$preview")
+    }
+
+    let _ = def
+    StepResult.files_only([])
+}
+
+priv fn matches_redirect_prefix(target: str, prefixes: Vec<str>) -> bool {
+    for p in prefixes {
+        if target.starts_with(p) { return true }
+    }
+    false
+}
+
+priv fn is_external_or_special(u: str) -> bool {
+    u.is_empty()
+        || u.starts_with("http://")
+        || u.starts_with("https://")
+        || u.starts_with("//")
+        || u.starts_with("mailto:")
+        || u.starts_with("tel:")
+        || u.starts_with("javascript:")
+        || u.starts_with("data:")
+}
+
+priv fn split_url_fragment(u: str) -> (str, str) {
+    let hp: Option<u64> = try { u.find("#")? }
+    if hp is .Some(idx) {
+        (u[0..idx].clone(), u[idx + 1..u.len()].clone())
+    } else {
+        (u.clone(), "")
+    }
+}
+
+priv fn extract_url_path_prefix(site_url: str) -> str {
+    let scheme: Option<u64> = try { site_url.find("://")? }
+    let .Some(sp) = scheme else { return "" }
+    let slash: Option<u64> = try { site_url.find_from("/", sp + 3)? }
+    let .Some(p) = slash else { return "" }
+    let path = site_url[p..site_url.len()].clone()
+    while path.ends_with("/") {
+        path = path[0..path.len() - 1].clone()
+    }
+    path
+}
+
+priv fn scan_html_links_and_anchors(html: str, base_path: str) -> (Vec<str>, Vec<str>, str) {
+    let links: Vec<str> = []
+    let anchors: Vec<str> = []
+    let link_seen: Set<str> = Set.new()
+    let anchor_seen: Set<str> = Set.new()
+    let out = std.bytes.Bytes.with_capacity(html.len())
+    let i: u64 = 0
+
+    while i < html.len() {
+        let lt_opt: Option<u64> = try { html.find_from("<", i)? }
+        let .Some(lt) = lt_opt else {
+            out.push_str(html[i..html.len()])
+            break
+        }
+        out.push_str(html[i..lt])
+        if html[lt..html.len()].starts_with("<!--") {
+            let ce: Option<u64> = try { html.find_from("-->", lt + 4)? }
+            let next = if ce is .Some(p) { p + 3 } else { html.len() }
+            out.push_str(html[lt..next])
+            i = next
+            continue
+        }
+        let gt_opt: Option<u64> = try { html.find_from(">", lt + 1)? }
+        let .Some(gt) = gt_opt else {
+            out.push_str(html[lt..html.len()])
+            break
+        }
+        let tag_str = html[lt..gt + 1].clone()
+        // Skip closing tags and script/style/code content
+        if tag_str.starts_with("</") {
+            out.push_str(tag_str)
+            i = gt + 1
+            continue
+        }
+        if tag_str.starts_with("<script") {
+            let se: Option<u64> = try { html.find_from("</script>", gt + 1)? }
+            let src = extract_html_attr(tag_str, "src")
+            if !src.is_empty() && !link_seen.contains(src) {
+                link_seen.insert(src.clone())
+                links.push(move src)
+            }
+            let next = if se is .Some(p) { p + 9 } else { gt + 1 }
+            out.push_str(html[lt..next])
+            i = next
+            continue
+        }
+        if tag_str.starts_with("<style") {
+            let se: Option<u64> = try { html.find_from("</style>", gt + 1)? }
+            let next = if se is .Some(p) { p + 8 } else { gt + 1 }
+            out.push_str(html[lt..next])
+            i = next
+            continue
+        }
+
+        // Extract `id` attribute
+        let id_val = extract_html_attr(tag_str, "id")
+        if !id_val.is_empty() && !anchor_seen.contains(id_val) {
+            anchor_seen.insert(id_val.clone())
+            anchors.push(move id_val)
+        }
+
+        // Extract `href`, `src`, `poster`, `data-src` (skip <link rel="canonical"> or <meta>)
+        let is_canonical = tag_str.starts_with("<link") && tag_str.contains("rel=\"canonical\"")
+        if !is_canonical {
+            let href = extract_html_attr(tag_str, "href")
+            if !href.is_empty() && !link_seen.contains(href) {
+                link_seen.insert(href.clone())
+                links.push(move href)
+            }
+            let src = extract_html_attr(tag_str, "src")
+            if !src.is_empty() && !link_seen.contains(src) {
+                link_seen.insert(src.clone())
+                links.push(move src)
+            }
+        }
+
+        if !base_path.is_empty() && !is_canonical {
+            tag_str = tag_str.replace("href=\"/", "href=\"$base_path/").replace("src=\"/", "src=\"$base_path/")
+        }
+        out.push_str(tag_str)
+        i = gt + 1
+    }
+    (links, anchors, out.to_str() ?? html.clone())
+}

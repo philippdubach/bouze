@@ -1,0 +1,411 @@
+namespace douze
+
+/// Key-value pair in an ordered Node object.
+@derive(Eq)
+pub struct NodeEntry {
+    pub key: str,
+    pub value: Node,
+}
+
+/// Dynamic metadata/data tree matching Douze's Node hierarchy.
+@derive(Eq)
+pub enum Node {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(str),
+    Date(DateTimeOffset),
+    List(Vec<Node>),
+    Obj(Vec<NodeEntry>),
+}
+
+pub fn Node.empty_obj() -> Node {
+    .Obj([])
+}
+
+pub fn Node.empty_list() -> Node {
+    .List([])
+}
+
+pub fn Node.is_null(n: Node) -> bool {
+    n is .Null
+}
+
+pub fn Node.is_truthy(n: Node) -> bool {
+    match n {
+        .Null => false
+        .Bool(b) => b
+        _ => true
+    }
+}
+
+pub fn Node.as_str(n: Node) -> Option<str> {
+    match n {
+        .Str(s) => .Some(s.clone())
+        _ => .None
+    }
+}
+
+pub fn Node.as_bool(n: Node) -> Option<bool> {
+    match n {
+        .Bool(b) => .Some(b)
+        _ => .None
+    }
+}
+
+pub fn Node.as_i64(n: Node) -> Option<i64> {
+    match n {
+        .Int(v) => .Some(v)
+        .Float(f) => .Some(f.to_i64())
+        .Str(s) => {
+            let r: Option<i64> = try { std.num.parse_i64(s.trim())? }
+            r
+        }
+        _ => .None
+    }
+}
+
+pub fn Node.as_f64(n: Node) -> Option<f64> {
+    match n {
+        .Int(v) => .Some(v.to_f64())
+        .Float(f) => .Some(f)
+        .Str(s) => {
+            let r: Option<f64> = try { std.num.parse_f64(s.trim())? }
+            r
+        }
+        _ => .None
+    }
+}
+
+pub fn Node.as_date(n: Node) -> Option<DateTimeOffset> {
+    match n {
+        .Date(dt) => .Some(dt)
+        .Str(s) => parse_datetime(s)
+        _ => .None
+    }
+}
+
+pub fn Node.to_display_str(n: Node) -> str {
+    match n {
+        .Null => ""
+        .Bool(b) => if b { "true" } else { "false" }
+        .Int(v) => "$v"
+        .Float(f) => "$f"
+        .Str(s) => s.clone()
+        .Date(dt) => dt.format_rfc3339()
+        .List(items) => {
+            let out = std.bytes.Bytes.new()
+            for item in items {
+                out.push_str(item.to_display_str())
+            }
+            out.to_str() ?? ""
+        }
+        .Obj(_) => ""
+    }
+}
+
+pub fn Node.obj_get(n: Node, key: str) -> Option<Node> {
+    match n {
+        .Obj(entries) => {
+            for e in entries {
+                if e.key == key {
+                    return .Some(e.value.clone())
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+pub fn Node.obj_has(n: Node, key: str) -> bool {
+    match n {
+        .Obj(entries) => {
+            for e in entries {
+                if e.key == key {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+pub fn Node.obj_set(mut n: Node, key: str, move val: Node) {
+    let old = std.mem.replace(mut n, .Null)
+    match move old {
+        .Obj(entries) => {
+            let found: Option<u64> = .None
+            for i in 0..entries.len() {
+                if entries[i].key == key {
+                    found = .Some(i)
+                    break
+                }
+            }
+            if found is .Some(idx) {
+                entries[idx].value = move val
+            } else {
+                entries.push(NodeEntry { key: key.clone(), value: move val })
+            }
+            n = .Obj(move entries)
+        }
+        other => {
+            n = move other
+        }
+    }
+}
+
+pub fn Node.obj_remove(mut n: Node, key: str) {
+    let old = std.mem.replace(mut n, .Null)
+    match move old {
+        .Obj(entries) => {
+            let kept: Vec<NodeEntry> = []
+            for e in move entries {
+                if e.key != key {
+                    kept.push(move e)
+                }
+            }
+            n = .Obj(move kept)
+        }
+        other => {
+            n = move other
+        }
+    }
+}
+
+pub fn Node.obj_len(n: Node) -> u64 {
+    match n {
+        .Obj(entries) => entries.len()
+        _ => 0
+    }
+}
+
+pub fn Node.list_len(n: Node) -> u64 {
+    match n {
+        .List(items) => items.len()
+        _ => 0
+    }
+}
+
+/// Deep merge `source` into `target`: nested objects merge, arrays & scalars replace.
+pub fn node_merge_into(mut target: Node, source: Node) {
+    match source {
+        .Obj(src_entries) => {
+            for entry in src_entries {
+                if entry.value is .Obj(_) {
+                    if target.obj_get(entry.key) is .Some(existing) && existing is .Obj(_) {
+                        let merged = existing.clone()
+                        node_merge_into(mut merged, entry.value)
+                        target.obj_set(entry.key, move merged)
+                    } else {
+                        target.obj_set(entry.key, entry.value.clone())
+                    }
+                } else {
+                    target.obj_set(entry.key, entry.value.clone())
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Shallow merge `overrides` on top of `base`, returning a new Obj.
+pub fn node_obj_overlay(base: Node, overrides: Node) -> Node {
+    let out = base.clone()
+    match overrides {
+        .Obj(entries) => {
+            for e in entries {
+                out.obj_set(e.key, e.value.clone())
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Convert a Node to compact JSON string.
+pub fn Node.to_json(n: Node) -> str {
+    let out = std.bytes.Bytes.with_capacity(64)
+    write_node_json(n, mut out)
+    out.to_str() ?? "null"
+}
+
+pub fn write_json_str(s: str, mut out: std.bytes.Bytes) {
+    out.push_byte('"')
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        match b {
+            '"' => out.push_str("\\\"")
+            '\\' => out.push_str("\\\\")
+            '\n' => out.push_str("\\n")
+            '\r' => out.push_str("\\r")
+            '\t' => out.push_str("\\t")
+            8u8 => out.push_str("\\b")
+            12u8 => out.push_str("\\f")
+            c if c < 32u8 => {
+                out.push_str("\\u00")
+                let hex = "0123456789abcdef"
+                out.push_byte(hex.byte((c / 16u8).to_u64()))
+                out.push_byte(hex.byte((c % 16u8).to_u64()))
+            }
+            c => out.push_byte(c)
+        }
+    }
+    out.push_byte('"')
+}
+
+pub fn write_node_json(n: Node, mut out: std.bytes.Bytes) {
+    match n {
+        .Null => out.push_str("null")
+        .Bool(b) => out.push_str(if b { "true" } else { "false" })
+        .Int(v) => out.push_i64(v)
+        .Float(f) => out.push_str("$f")
+        .Str(s) => write_json_str(s, mut out)
+        .Date(dt) => write_json_str(dt.format_rfc3339(), mut out)
+        .List(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                write_node_json(items[i], mut out)
+            }
+            out.push_byte(']')
+        }
+        .Obj(entries) => {
+            out.push_byte('{')
+            for i in 0..entries.len() {
+                if i > 0 { out.push_byte(',') }
+                write_json_str(entries[i].key, mut out)
+                out.push_byte(':')
+                write_node_json(entries[i].value, mut out)
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+/// ASCII lowercase helper.
+pub fn to_ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn to_ascii_upper(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'a' && b <= 'z' {
+            out.push_byte(b - 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn eq_ignore_ascii_case(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        let ca = a.byte(i)
+        let cb = b.byte(i)
+        let la = if ca >= 'A' && ca <= 'Z' { ca + 32u8 } else { ca }
+        let lb = if cb >= 'A' && cb <= 'Z' { cb + 32u8 } else { cb }
+        if la != lb {
+            return false
+        }
+    }
+    true
+}
+
+pub fn cmp_ignore_ascii_case(a: str, b: str) -> std.Ordering {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        let ca = a.byte(i)
+        let cb = b.byte(i)
+        let la = if ca >= 'A' && ca <= 'Z' { ca + 32u8 } else { ca }
+        let lb = if cb >= 'A' && cb <= 'Z' { cb + 32u8 } else { cb }
+        if la < lb { return .Less }
+        if la > lb { return .Greater }
+    }
+    if a.len() < b.len() { .Less }
+    else if a.len() > b.len() { .Greater }
+    else { .Equal }
+}
+
+pub fn cmp_str(a: str, b: str) -> std.Ordering {
+    std.bytes.cmp(a, b)
+}
+
+/// Douze's SlugFilter.Slug: lowercase alphanumeric runs joined by `-`, folding common Latin diacritics.
+pub fn slugify(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let prev_dash = true
+    for ch in s.chars() {
+        if ch < 128u32 {
+            let b = ch.to_u8()
+            if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+                out.push_byte(b)
+                prev_dash = false
+            } else if b >= 'A' && b <= 'Z' {
+                out.push_byte(b + 32u8)
+                prev_dash = false
+            } else if b == '\'' || b == '`' {
+                // apostrophes are dropped without a dash
+            } else {
+                if !prev_dash && !out.is_empty() {
+                    out.push_byte('-')
+                    prev_dash = true
+                }
+            }
+        } else {
+            // Basic Latin-1 diacritic folding
+            let folded: u8 = match ch {
+                0xC0u32 | 0xC1u32 | 0xC2u32 | 0xC3u32 | 0xC4u32 | 0xC5u32 | 0xE0u32 | 0xE1u32 | 0xE2u32 | 0xE3u32 | 0xE4u32 | 0xE5u32 => 'a'
+                0xC7u32 | 0xE7u32 => 'c'
+                0xC8u32 | 0xC9u32 | 0xCAu32 | 0xCBu32 | 0xE8u32 | 0xE9u32 | 0xEAu32 | 0xEBu32 => 'e'
+                0xCCu32 | 0xCDu32 | 0xCEu32 | 0xCFu32 | 0xECu32 | 0xEDu32 | 0xEEu32 | 0xEFu32 => 'i'
+                0xD1u32 | 0xF1u32 => 'n'
+                0xD2u32 | 0xD3u32 | 0xD4u32 | 0xD5u32 | 0xD6u32 | 0xD8u32 | 0xF2u32 | 0xF3u32 | 0xF4u32 | 0xF5u32 | 0xF6u32 | 0xF8u32 => 'o'
+                0xD9u32 | 0xDAu32 | 0xDBu32 | 0xDCu32 | 0xF9u32 | 0xFAu32 | 0xFBu32 | 0xFCu32 => 'u'
+                0xDDu32 | 0xFDu32 | 0xFFu32 => 'y'
+                0x2019u32 => 0u8 // right single quote dropped
+                _ => 1u8 // separator
+            }
+            if folded >= 'a' && folded <= 'z' {
+                out.push_byte(folded)
+                prev_dash = false
+            } else if folded == 1u8 {
+                if !prev_dash && !out.is_empty() {
+                    out.push_byte('-')
+                    prev_dash = true
+                }
+            }
+        }
+    }
+    // Trim trailing dash
+    let res = out.to_str() ?? ""
+    if res.ends_with("-") {
+        res[0..res.len() - 1].clone()
+    } else {
+        move res
+    }
+}
+
+test "node json and slugify" {
+    let arr = Node.List([Node.Str("h"), Node.Str("e"), Node.Str("l")])
+    assert arr.to_json() == "[\"h\",\"e\",\"l\"]"
+    assert slugify("My awesome title") == "my-awesome-title"
+    assert slugify("Sébastien Ros") == "sebastien-ros"
+    assert slugify(".NET 11!") == "net-11"
+}

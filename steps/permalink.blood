@@ -1,0 +1,234 @@
+namespace douze
+
+/// Convert an output path to its URL (`/post/index.md` -> `/post/index.html`).
+pub fn permalink_url_of(path: str) -> str {
+    if vpath_ext(path) == ".md" {
+        vpath_change_ext(path, ".html")
+    } else {
+        path.clone()
+    }
+}
+
+/// Default output path for a file without an explicit `permalink`.
+pub fn permalink_default_path(path: str, root: str) -> str {
+    let cur = path.clone()
+    let ext = vpath_ext(cur)
+    // `feed.xml.liquid` -> `feed.xml`
+    if ext == ".liquid" {
+        let stem = vpath_stem(cur)
+        if !vpath_ext(stem).is_empty() {
+            cur = cur[0..cur.len() - 7].clone()
+            ext = vpath_ext(cur)
+        }
+    }
+    if ext == ".html" || ext == ".md" {
+        let name = vpath_stem(cur)
+        let dir = vpath_get_dir(cur)
+        let idx_name = if ext == ".html" { "index.html" } else { "index.md" }
+        if name == "index" || eq_ignore_ascii_case(name, "README") {
+            cur = vpath_join(dir, idx_name)
+        } else {
+            let sub = vpath_join(dir, "$name/")
+            cur = vpath_join(sub, idx_name)
+        }
+    }
+    vpath_strip_root(cur, root)
+}
+
+/// Paged output path: page 0 -> `/a/index.html`, page 1 -> `/a/1/index.html` (keeping `.md` if Markdown).
+pub fn permalink_paged_path(path: str, page_idx: u64) -> str {
+    let ext = vpath_ext(path)
+    let name = vpath_stem(path)
+    let dir = vpath_get_dir(path)
+    let idx_name = if ext == ".md" { "index.md" } else { "index.html" }
+    let base_dir = if name == "index" {
+        dir
+    } else {
+        vpath_join(dir, "$name/")
+    }
+    if page_idx == 0 {
+        vpath_join(base_dir, idx_name)
+    } else {
+        let sub = vpath_join(base_dir, "$page_idx/")
+        vpath_join(sub, idx_name)
+    }
+}
+
+/// Grouped output path (`pagination.by` without explicit permalink).
+pub fn permalink_grouped_path(path: str, slug: str) -> str {
+    let ext = vpath_ext(path)
+    let base = if ext == ".html" || ext == ".md" {
+        permalink_paged_path(path, 0)
+    } else {
+        path.clone()
+    }
+    let dir = vpath_get_dir(base)
+    let fname = vpath_filename(base)
+    let sub = vpath_join(dir, "$slug/")
+    vpath_join(sub, fname)
+}
+
+/// Resolve permalink for a file given its metadata and scopes. Returns `.None` if `permalink: false`.
+pub fn resolve_permalink(
+    file: VirtualFile,
+    meta: Metadata,
+    scopes: ScopeSet,
+    ctx: BuildContext,
+    root_in: str,
+) -> Option<str> fails { DouzeError } {
+    let root = root_in.clone()
+    let is_resolved = false
+    if meta.get_own("permalink:base") is .Some(.Str(saved_root)) {
+        root = saved_root
+        is_resolved = true
+    }
+
+    let perm_node = scopes.resolve(meta, "permalink", .None)
+    let perm_text = ""
+    if perm_node is .Some(n) {
+        match n {
+            .Bool(false) => return .None
+            .Str(s) => perm_text = s.clone()
+            .Int(v) => perm_text = "$v"
+            .Float(f) => perm_text = "$f"
+            _ => {}
+        }
+    }
+
+    if perm_text.trim().is_empty() {
+        let p = if is_resolved { file.path.clone() } else { permalink_default_path(file.path, root) }
+        return .Some(move p)
+    }
+
+    let rendered = if has_liquid_syntax(perm_text) {
+        let r = render_liquid(perm_text, scopes, meta, .None, ctx, .None, false, [])?
+        r.output
+    } else {
+        perm_text
+    }
+
+    let is_md = vpath_ext(file.path) == ".md"
+    let path = vpath_file(rendered)
+    let path_ext = vpath_ext(path)
+    if path_ext.is_empty() {
+        path = vpath_join(vpath_dir(path), "index.html")
+        path_ext = ".html"
+    }
+    if is_md && path_ext == ".html" {
+        path = vpath_change_ext(path, ".md")
+    }
+    .Some(vpath_strip_root(path, root))
+}
+
+/// `uses: permalink`: resolves output path and sets `url` on every file.
+pub fn run_permalink_step(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+    scopes: ScopeSet,
+    ctx: BuildContext,
+) -> StepResult needs { std.tasks.Tasks } fails { DouzeError } {
+    let root = if def.with_opts.obj_get("root") is .Some(.Str(r)) && !r.is_empty() {
+        vpath_dir(r)
+    } else {
+        ctx.site.content_folder.clone()
+    }
+    let has_match = !def.match_globs.is_empty()
+    let match_set = GlobSet.parse(def.match_globs)
+
+    let any_dropped = std.sync.Atomic.new(false)
+    let workers = effective_workers(ctx.parallelism, files.len(), 64u64)
+    if workers <= 1u64 {
+        let local_drop = false
+        for i in 0..files.len() {
+            process_permalink_file(mut files[i], has_match, match_set, root, scopes, ctx, mut local_drop)?
+        }
+        if local_drop { any_dropped.store(true, .Relaxed) }
+    } else {
+        let cl = par_chunk_len(ctx.parallelism, workers, files.len())
+        let failed = std.sync.Atomic.new(false)
+        let first_err: std.sync.Mutex<Option<(u64, str)>> = std.sync.Mutex.new(.None)
+        std.tasks.par_for_chunks_mut(mut files, cl, |chunk_idx, mut chunk| {
+            let base = chunk_idx * cl
+            let local_drop = false
+            for j in 0..chunk.len() {
+                if failed.load(.Relaxed) {
+                    return
+                }
+                let r = try { process_permalink_file(mut chunk[j], has_match, match_set, root, scopes, ctx, mut local_drop)? }
+                if r is .Err(e) {
+                    failed.store(true, .Relaxed)
+                    let global_i = base + j
+                    first_err.with(|mut slot| {
+                        match slot {
+                            .None => { slot = .Some((global_i, e.msg.clone())) }
+                            .Some((prev_i, _)) => {
+                                if global_i < prev_i {
+                                    slot = .Some((global_i, e.msg.clone()))
+                                }
+                            }
+                        }
+                    })
+                    return
+                }
+            }
+            if local_drop { any_dropped.store(true, .Relaxed) }
+        })
+        if first_err.into_inner() is .Some((_, msg)) {
+            fail err(msg)
+        }
+    }
+
+    if any_dropped.load(.Relaxed) {
+        files = compact_non_empty_files(move files)
+    }
+
+    StepResult.files_only(move files)
+}
+
+priv fn process_permalink_file(
+    mut f: VirtualFile,
+    has_match: bool,
+    match_set: GlobSet,
+    root: str,
+    scopes: ScopeSet,
+    ctx: BuildContext,
+    mut dropped: bool,
+) fails { DouzeError } {
+    if has_match && !match_set.is_match(f.path) {
+        return
+    }
+    // Check if paginated: permalink runs BEFORE paginate in default workflow, so defer Liquid permalink if it uses `pagination`!
+    let is_pag = is_paginated_file(f.metadata, scopes)
+    if is_pag {
+        let default_p = permalink_default_path(f.path, root)
+        let url = permalink_url_of(default_p)
+        f.metadata.set("url", .Str(move url))
+        f.metadata.set("permalink:base", .Str(root.clone()))
+        f.path = move default_p
+        return
+    }
+
+    let resolved = resolve_permalink(f, f.metadata, scopes, ctx, root)?
+    let .Some(new_path) = resolved else {
+        // permalink: false drops the file
+        f.path = ""
+        f.text = ""
+        dropped = true
+        return
+    }
+    let url = permalink_url_of(new_path)
+    f.metadata.set("url", .Str(move url))
+    f.path = move new_path
+}
+
+pub fn is_paginated_file(meta: Metadata, scopes: ScopeSet) -> bool {
+    let .Some(p) = scopes.resolve(meta, "pagination", .None) else { return false }
+    if p is .Obj(_) {
+        let has_data = p.obj_get("data") is .Some(.Str(s)) && !s.is_empty()
+        let has_size = p.obj_get("size") is .Some(n) && !n.is_null()
+        let has_by = p.obj_get("by") is .Some(.Str(s)) && !s.is_empty()
+        has_data && (has_size || has_by)
+    } else {
+        false
+    }
+}

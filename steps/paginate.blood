@@ -1,0 +1,273 @@
+namespace douze
+
+/// `uses: paginate`: expands files with `pagination:` metadata (supports `data`, `size`, `alias`,
+/// `resolve: values`, `reverse`, `by`, `format`, Liquid `title`/`description`/`permalink`, paged & grouped URLs).
+pub fn run_paginate_step(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+    scopes: ScopeSet,
+    ctx: BuildContext,
+) -> StepResult fails { DouzeError } {
+    let default_pages = GlobSet.parse(["**/*.html", "**/*.md", "**/*.json", "**/*.liquid", "**/*.xml", "**/*.txt"])
+    let match_set = if def.match_globs.is_empty() { default_pages } else { GlobSet.parse(def.match_globs) }
+    let root = if def.with_opts.obj_get("root") is .Some(.Str(r)) && !r.is_empty() {
+        vpath_dir(r)
+    } else {
+        ctx.site.content_folder.clone()
+    }
+
+    let out: Vec<VirtualFile> = []
+    for f in move files {
+        if !match_set.is_match(f.path) || !is_paginated_file(f.metadata, scopes) {
+            out.push(move f)
+            continue
+        }
+        let expanded = paginate_file(f, scopes, ctx, root)?
+        for p in move expanded {
+            out.push(move p)
+        }
+    }
+    StepResult.files_only(move out)
+}
+
+priv fn paginate_file(
+    file: VirtualFile,
+    scopes: ScopeSet,
+    ctx: BuildContext,
+    root: str,
+) -> Vec<VirtualFile> fails { DouzeError } {
+    let .Some(pag_node) = scopes.resolve(file.metadata, "pagination", .None) else {
+        return [file.clone()]
+    }
+    let .Some(.Str(data_name)) = pag_node.obj_get("data") else {
+        return [file.clone()]
+    }
+    let .Some(data_node) = scopes.resolve_dotted(file.metadata, data_name, .None) else {
+        return [file.clone()]
+    }
+
+    let size: u64 = if pag_node.obj_get("size") is .Some(sn) && !sn.is_null() {
+        let sv = sn.as_i64() ?? 0i64
+        if sv < 1i64 {
+            fail err("'pagination.size' must be a positive integer")
+        }
+        sv.to_u64()
+    } else {
+        1_000_000_000u64
+    }
+
+    let resolve_values = pag_node.obj_get("resolve") == .Some(.Str("values"))
+    let alias = if pag_node.obj_get("alias") is .Some(.Str(a)) { a } else { "" }
+    let reverse_flag = pag_node.obj_get("reverse") == .Some(.Bool(true))
+
+    let items: Vec<Node> = match data_node {
+        .List(xs) => xs.clone()
+        .Obj(entries) => {
+            let list: Vec<Node> = []
+            for e in entries {
+                if resolve_values {
+                    list.push(e.value.clone())
+                } else {
+                    list.push(.Str(e.key.clone()))
+                }
+            }
+            list
+        }
+        _ => fail err("'pagination.data' must name a list or an object, '$data_name' is neither")
+    }
+
+    if reverse_flag {
+        let rev: Vec<Node> = []
+        let i = items.len()
+        while i > 0 {
+            i = i - 1
+            rev.push(items[i].clone())
+        }
+        items = move rev
+    }
+
+    if pag_node.obj_get("by") is .Some(.Str(by_key)) && !by_key.is_empty() {
+        let format_str = if pag_node.obj_get("format") is .Some(.Str(f)) && !f.is_empty() {
+            f
+        } else if by_key == "date" {
+            "%Y"
+        } else {
+            ""
+        }
+        let is_terms = format_str.is_empty()
+        let names_per_item: Vec<Vec<str>> = []
+        for it in items {
+            let val_opt = resolve_collection_item_key(it, by_key, scopes)
+            if !is_terms {
+                if val_opt is .Some(v) && v.as_date() is .Some(dt) {
+                    names_per_item.push([dt.format_strftime(format_str)])
+                } else {
+                    names_per_item.push([])
+                }
+            } else {
+                if val_opt is .Some(v) {
+                    names_per_item.push(taxonomy_names(v))
+                } else {
+                    names_per_item.push([])
+                }
+            }
+        }
+        let tax_root = scopes.resolve(file.metadata, "taxonomies", .None)
+        let tax_map: Option<Node> = if tax_root is .Some(tr) { tr.obj_get(by_key) } else { .None }
+        let groups = taxonomy_group(by_key, items, names_per_item, is_terms, tax_map)?
+
+        let outputs: Vec<VirtualFile> = []
+        for g in move groups {
+            let pages = build_paginated_pages(file, g.items, size, alias, .Some(g.term), root, scopes, ctx)?
+            for p in move pages {
+                outputs.push(move p)
+            }
+        }
+        outputs
+    } else {
+        build_paginated_pages(file, items, size, alias, .None, root, scopes, ctx)?
+    }
+}
+
+priv fn has_explicit_permalink(meta: Metadata, scopes: ScopeSet) -> bool {
+    match scopes.resolve(meta, "permalink", .None) {
+        .Some(.Str(s)) => !s.trim().is_empty()
+        .Some(.Bool(false)) => true
+        _ => false
+    }
+}
+
+priv fn build_paginated_pages(
+    file: VirtualFile,
+    items: Vec<Node>,
+    size: u64,
+    alias: str,
+    group_opt: Option<Node>,
+    root: str,
+    scopes: ScopeSet,
+    ctx: BuildContext,
+) -> Vec<VirtualFile> fails { DouzeError } {
+    if items.is_empty() {
+        return []
+    }
+    let page_count = (items.len() + size - 1) / size
+    let has_perm = has_explicit_permalink(file.metadata, scopes)
+
+    let metas: Vec<Metadata> = []
+    let paths: Vec<Option<str>> = []
+
+    for i in 0..page_count {
+        let start = i * size
+        let end = std.num.min(start + size, items.len())
+        let slice_items: Vec<Node> = []
+        for j in start..end {
+            slice_items.push(items[j].clone())
+        }
+        let pag = Node.empty_obj()
+        pag.obj_set("items", .List(slice_items.clone()))
+        pag.obj_set("pageNumber", .Int(i.to_i64()))
+        if group_opt is .Some(g) {
+            pag.obj_set("group", g.clone())
+        }
+
+        let meta = file.metadata.clone()
+        meta.set("pagination", move pag)
+        if !alias.is_empty() {
+            if size == 1 && !slice_items.is_empty() {
+                meta.set(alias, slice_items[0].clone())
+            } else {
+                meta.set(alias, .List(move slice_items))
+            }
+        }
+
+        // Render Liquid in frontmatter `title` and `description`
+        meta = render_paginated_text_key(meta, "title", scopes, ctx)?
+        meta = render_paginated_text_key(meta, "description", scopes, ctx)?
+
+        let resolved = resolve_permalink(file, meta, scopes, ctx, root)?
+        let final_path: Option<str> = match resolved {
+            .Some(p) => {
+                if group_opt is .Some(g) && !has_perm {
+                    .Some(permalink_grouped_path(p, taxonomy_term_slug(g)))
+                } else {
+                    .Some(move p)
+                }
+            }
+            .None => .None
+        }
+        metas.push(move meta)
+        paths.push(move final_path)
+    }
+
+    // If all pages resolved to the exact same path, assign paged paths: /a/index.html, /a/1/index.html, ...
+    let first_path_opt = paths[0].clone()
+    if page_count > 1 && first_path_opt is .Some(shared) {
+        let all_same = true
+        for i in 1..page_count {
+            if paths[i] != .Some(shared.clone()) {
+                all_same = false
+                break
+            }
+        }
+        if all_same {
+            for i in 0..page_count {
+                paths[i] = .Some(permalink_paged_path(shared, i))
+            }
+        }
+    }
+
+    // Build shared hrefs & summaries
+    let hrefs: Vec<Node> = []
+    let summaries: Vec<Node> = []
+    for i in 0..page_count {
+        let href_node = match paths[i] {
+            .Some(p) => Node.Str(permalink_url_of(p))
+            .None => Node.Null
+        }
+        hrefs.push(href_node.clone())
+        let sum = Node.empty_obj()
+        sum.obj_set("pageNumber", .Int(i.to_i64()))
+        sum.obj_set("href", move href_node)
+        summaries.push(move sum)
+    }
+
+    let outputs: Vec<VirtualFile> = []
+    for i in 0..page_count {
+        let .Some(p) = paths[i] else { continue }
+        let meta = metas[i].clone()
+        // Enrich pagination object with hrefs, pages, page.next/previous/first/last
+        let pag = meta.get_own("pagination") ?? Node.empty_obj()
+        pag.obj_set("hrefs", .List(hrefs.clone()))
+        pag.obj_set("pages", .List(summaries.clone()))
+        let pnav = Node.empty_obj()
+        pnav.obj_set("next", if i + 1 < page_count { summaries[i + 1].clone() } else { .Null })
+        pnav.obj_set("previous", if i > 0 { summaries[i - 1].clone() } else { .Null })
+        pnav.obj_set("first", summaries[0].clone())
+        pnav.obj_set("last", summaries[page_count - 1].clone())
+        pag.obj_set("page", move pnav)
+        meta.set("pagination", move pag)
+        meta.set("permalink", .Str(p.clone()))
+        meta.set("url", .Str(permalink_url_of(p)))
+        meta.own.obj_remove("permalink:base")
+
+        outputs.push(VirtualFile {
+            path: p.clone(),
+            metadata: move meta,
+            ..file.clone()
+        })
+    }
+    outputs
+}
+
+priv fn render_paginated_text_key(
+    move meta: Metadata,
+    key: str,
+    scopes: ScopeSet,
+    ctx: BuildContext,
+) -> Metadata fails { DouzeError } {
+    if meta.get_own(key) is .Some(.Str(text)) && text.contains("{{") {
+        let r = render_liquid(text, scopes, meta, .None, ctx, .None, false, [])?
+        meta.set(key, .Str(r.output))
+    }
+    meta
+}

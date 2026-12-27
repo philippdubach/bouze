@@ -1,0 +1,190 @@
+namespace douze
+
+/// A grouped taxonomy term with its items.
+pub struct TermGroup {
+    pub name: str,
+    pub term: Node,
+    pub items: Vec<Node>,
+}
+
+/// Extract distinct non-blank string names from a Node (string, scalar, or list).
+pub fn taxonomy_names(node: Node) -> Vec<str> {
+    let out: Vec<str> = []
+    match node {
+        .List(items) => {
+            for it in items {
+                let s = scalar_to_text(it)
+                if !s.trim().is_empty() && !vec_contains_str(out, s) {
+                    out.push(move s)
+                }
+            }
+        }
+        other => {
+            let s = scalar_to_text(other)
+            if !s.trim().is_empty() {
+                out.push(move s)
+            }
+        }
+    }
+    out
+}
+
+priv fn scalar_to_text(n: Node) -> str {
+    match n {
+        .Str(s) => s.clone()
+        .Int(v) => "$v"
+        .Float(f) => "$f"
+        .Bool(b) => if b { "true" } else { "false" }
+        .Date(dt) => dt.format_rfc3339()
+        _ => ""
+    }
+}
+
+priv fn vec_contains_str(xs: Vec<str>, needle: str) -> bool {
+    for x in xs {
+        if x == needle {
+            return true
+        }
+    }
+    false
+}
+
+/// Create a term NodeObject merging optional `taxonomies.<key>.<name>` data.
+pub fn taxonomy_create_term(name: str, data: Option<Node>) -> Node {
+    let term = Node.empty_obj()
+    let label_str = ""
+    if data is .Some(d) {
+        match d {
+            .Obj(entries) => {
+                for e in entries {
+                    term.obj_set(e.key, e.value.clone())
+                }
+                if term.obj_get("label") is .Some(lv) {
+                    label_str = scalar_to_text(lv)
+                }
+            }
+            other => {
+                label_str = scalar_to_text(other)
+            }
+        }
+    }
+    term.obj_set("name", .Str(name.clone()))
+    let slug_str = ""
+    if term.obj_get("slug") is .Some(sv) {
+        let raw_slug = scalar_to_text(sv)
+        slug_str = trim_slashes(raw_slug)
+    }
+    if slug_str.is_empty() {
+        slug_str = slugify(name)
+    }
+    term.obj_set("slug", .Str(move slug_str))
+    let final_label = if label_str.is_empty() { name.clone() } else { move label_str }
+    term.obj_set("label", .Str(move final_label))
+    term
+}
+
+priv fn trim_slashes(s: str) -> str {
+    let start: u64 = 0
+    let end = s.len()
+    while start < end && s.byte(start) == '/' { start = start + 1 }
+    while end > start && s.byte(end - 1) == '/' { end = end - 1 }
+    s[start..end].clone()
+}
+
+pub fn taxonomy_date_slug(name: str) -> str {
+    let parts = name.split("/")
+    let out: Vec<str> = []
+    for p in parts {
+        let sl = slugify(p)
+        if !sl.is_empty() {
+            out.push(move sl)
+        }
+    }
+    std.text.join(out, "/")
+}
+
+pub fn taxonomy_term_label(term: Node) -> str {
+    if term.obj_get("label") is .Some(v) {
+        scalar_to_text(v)
+    } else {
+        ""
+    }
+}
+
+pub fn taxonomy_term_slug(term: Node) -> str {
+    if term.obj_get("slug") is .Some(v) {
+        scalar_to_text(v)
+    } else {
+        ""
+    }
+}
+
+/// Group items by key values (`names_per_item` parallel to `items`).
+/// When `is_terms` is true, looks up `taxonomies.<key>` metadata and sorts by label (case-insensitive) then name.
+pub fn taxonomy_group(
+    key: str,
+    items: Vec<Node>,
+    names_per_item: Vec<Vec<str>>,
+    is_terms: bool,
+    tax_map: Option<Node>,
+) -> Vec<TermGroup> fails { DouzeError } {
+    let groups: Vec<TermGroup> = []
+    let name_to_idx: Map<str, u64> = Map.new()
+
+    let count = std.num.min(items.len(), names_per_item.len())
+    for i in 0..count {
+        for name in names_per_item[i] {
+            if name_to_idx.lookup(name) is .Some(idx) {
+                groups[idx].items.push(items[i].clone())
+            } else {
+                let term = if is_terms {
+                    let entry_data: Option<Node> = if tax_map is .Some(tm) { tm.obj_get(name) } else { .None }
+                    taxonomy_create_term(name, entry_data)
+                } else {
+                    let t = Node.empty_obj()
+                    t.obj_set("name", .Str(name.clone()))
+                    t.obj_set("slug", .Str(taxonomy_date_slug(name)))
+                    t.obj_set("label", .Str(name.clone()))
+                    t
+                }
+                let idx = groups.len()
+                name_to_idx.insert(name.clone(), idx)
+                groups.push(TermGroup {
+                    name: name.clone(),
+                    term: move term,
+                    items: [items[i].clone()],
+                })
+            }
+        }
+    }
+
+    for g in mut groups {
+        g.term.obj_set("key", .Str(key.clone()))
+        g.term.obj_set("size", .Int(g.items.len().to_i64()))
+    }
+
+    if !is_terms {
+        return groups
+    }
+
+    groups.sort_by { a, b =>
+        let c = cmp_ignore_ascii_case(taxonomy_term_label(a.term), taxonomy_term_label(b.term))
+        if c is .Equal { cmp_str(a.name, b.name) } else { c }
+    }
+
+    // Check slug collisions
+    let seen_slugs: Map<str, str> = Map.new()
+    for g in groups {
+        let sl = taxonomy_term_slug(g.term)
+        if sl.is_empty() {
+            fail err("'${g.name}' of '$key' has no letter or digit to make a url from")
+        }
+        let lower_sl = to_ascii_lower(sl)
+        if seen_slugs.lookup(lower_sl) is .Some(other) {
+            fail err("'$other' and '${g.name}' of '$key' would share the url of '$sl'")
+        }
+        seen_slugs.insert(move lower_sl, g.name.clone())
+    }
+
+    groups
+}

@@ -1,0 +1,161 @@
+namespace douze
+
+priv struct ParsedLayoutLayer {
+    pub name: str,
+    pub body_len: u64,
+    pub has_liquid: bool,
+    pub body: str,
+    pub stmts: Vec<Stmt>,
+    pub fallback: Node,
+}
+
+/// `uses: layout`: wraps HTML files in their layout template chain (inner-to-outer).
+pub fn run_layout_step(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+    scopes: ScopeSet,
+    ctx: BuildContext,
+) -> StepResult needs { std.tasks.Tasks } fails { DouzeError } {
+    let default_match = GlobSet.parse(["**/*.html"])
+    let match_set = if def.match_globs.is_empty() { default_match } else { GlobSet.parse(def.match_globs) }
+
+    // Pre-resolve every unique layout chain once so parallel workers borrow ASTs without cloning.
+    let chain_idx: Map<str, u64> = Map.new()
+    let chains: Vec<Vec<ParsedLayoutLayer>> = []
+    let file_chain: Vec<Option<u64>> = []
+    for i in 0..files.len() {
+        let f = files[i]
+        if f.is_binary || !match_set.is_match(f.path) {
+            file_chain.push(.None)
+            continue
+        }
+        let layout_name = match scopes.resolve(f.metadata, "layout", .None) {
+            .Some(.Str(s)) => s.trim()
+            _ => ""
+        }
+        if layout_name.is_empty() {
+            file_chain.push(.None)
+            continue
+        }
+        if chain_idx.lookup(layout_name) is .Some(idx) {
+            file_chain.push(.Some(idx))
+        } else {
+            let built = resolve_layout_chain(layout_name, f.path, ctx)?
+            let idx = chains.len()
+            chains.push(move built)
+            chain_idx.insert(move layout_name, idx)
+            file_chain.push(.Some(idx))
+        }
+    }
+
+    let workers = effective_workers(ctx.parallelism, files.len(), 16u64)
+    if workers <= 1u64 {
+        for i in 0..files.len() {
+            if file_chain[i] is .Some(cidx) {
+                render_file_with_chain(mut files[i], chains[cidx], scopes, ctx)?
+            }
+        }
+    } else {
+        let cl = par_chunk_len(ctx.parallelism, workers, files.len())
+        let failed = std.sync.Atomic.new(false)
+        let first_err: std.sync.Mutex<Option<(u64, str)>> = std.sync.Mutex.new(.None)
+        std.tasks.par_for_chunks_mut(mut files, cl, |chunk_idx, mut chunk| {
+            let base = chunk_idx * cl
+            for j in 0..chunk.len() {
+                if failed.load(.Relaxed) {
+                    return
+                }
+                let global_i = base + j
+                if file_chain[global_i] is .Some(cidx) {
+                    let r = try { render_file_with_chain(mut chunk[j], chains[cidx], scopes, ctx)? }
+                    if r is .Err(e) {
+                        failed.store(true, .Relaxed)
+                        first_err.with(|mut slot| {
+                            match slot {
+                                .None => { slot = .Some((global_i, e.msg.clone())) }
+                                .Some((prev_i, _)) => {
+                                    if global_i < prev_i {
+                                        slot = .Some((global_i, e.msg.clone()))
+                                    }
+                                }
+                            }
+                        })
+                        return
+                    }
+                }
+            }
+        })
+        if first_err.into_inner() is .Some((_, msg)) {
+            fail err(msg)
+        }
+    }
+
+    StepResult.files_only(move files)
+}
+
+priv fn render_file_with_chain(
+    mut f: VirtualFile,
+    chain: Vec<ParsedLayoutLayer>,
+    scopes: ScopeSet,
+    ctx: BuildContext,
+) fails { DouzeError } {
+    let cur_content = std.mem.take(mut f.text)
+    for layer in chain {
+        if !layer.has_liquid {
+            cur_content = layer.body.clone()
+            continue
+        }
+        let cap = layer.body_len + cur_content.len() + 64
+        let locals: Vec<(str, LiquidVal)> = [("content", LiquidVal { node: .Str(move cur_content), raw: true })]
+        let rendered = try {
+            render_parsed_liquid(layer.stmts, cap, scopes, f.metadata, .Some(layer.fallback.clone()), ctx, .Html, move locals)?
+        } catch {
+            e => fail err("layout '${layer.name}' for '${f.path}': ${e.msg}")
+        }
+        cur_content = move rendered.output
+    }
+    f.text = move cur_content
+}
+
+priv fn resolve_layout_chain(initial: str, file_path: str, ctx: BuildContext) -> Vec<ParsedLayoutLayer> fails { DouzeError } {
+    let chain: Vec<ParsedLayoutLayer> = []
+    let cur_name = initial.clone()
+    let cur_fallback = Node.empty_obj()
+    let depth: u64 = 0
+
+    while !cur_name.is_empty() {
+        depth = depth + 1
+        if depth > 32 {
+            fail err("layout chain exceeded max depth of 32 starting from '$initial' (used by '$file_path')")
+        }
+        let .Some(raw_src) = ctx.load_include(cur_name) else {
+            fail err("layout '$cur_name' not found in '${ctx.site.includes_folder}' (used by '$file_path')")
+        }
+        let fm = split_frontmatter(raw_src)?
+        // Inner layout frontmatter overrides outer layout frontmatter
+        let layered = node_obj_overlay(fm.data, cur_fallback)
+        cur_fallback = layered.clone()
+        let has_liq = has_liquid_syntax(fm.body)
+        let stmts: Vec<Stmt> = if has_liq {
+            let parsed = parse_liquid(fm.body)?
+            parsed.stmts
+        } else {
+            []
+        }
+        let body_len = fm.body.len()
+        chain.push(ParsedLayoutLayer {
+            name: cur_name.clone(),
+            body_len,
+            has_liquid: has_liq,
+            body: fm.body,
+            stmts: move stmts,
+            fallback: move layered,
+        })
+        let next_name = match fm.data.obj_get("layout") {
+            .Some(.Str(s)) => s.trim()
+            _ => ""
+        }
+        cur_name = move next_name
+    }
+    chain
+}

@@ -1,0 +1,371 @@
+namespace douze
+
+/// `uses: highlight`: highlights `<pre><code class="language-...">` blocks with dual GitHub Light/Dark themes
+/// (`--0` / `--1` CSS variables) matching Douze's markup and emits `with.stylesheet` (`code.css`).
+pub fn run_highlight_step(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+) -> StepResult needs { std.tasks.Tasks } fails { DouzeError } {
+    run_highlight_step_par(def, move files, 0u64)?
+}
+
+pub fn run_highlight_step_par(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+    parallelism: u64,
+) -> StepResult needs { std.tasks.Tasks } fails { DouzeError } {
+    let default_match = GlobSet.parse(["**/*.html"])
+    let match_set = if def.match_globs.is_empty() { default_match } else { GlobSet.parse(def.match_globs) }
+    let stylesheet = if def.with_opts.obj_get("stylesheet") is .Some(.Str(s)) { s } else { "" }
+
+    let workers = effective_workers(parallelism, files.len(), 16u64)
+    if workers <= 1u64 {
+        for i in 0..files.len() {
+            process_highlight_file(mut files[i], match_set)
+        }
+    } else {
+        let cl = par_chunk_len(parallelism, workers, files.len())
+        std.tasks.par_for_chunks_mut(mut files, cl, |_, mut chunk| {
+            for j in 0..chunk.len() {
+                process_highlight_file(mut chunk[j], match_set)
+            }
+        })
+    }
+
+    if !stylesheet.is_empty() {
+        let css_path = vpath_file(stylesheet)
+        files.push(VirtualFile.from_text(css_path, "", generate_code_css(), Metadata.new(vpath_get_dir(css_path)), .None))
+    }
+
+    StepResult.files_only(move files)
+}
+
+priv fn process_highlight_file(mut f: VirtualFile, match_set: GlobSet) {
+    if f.is_binary || !match_set.is_match(f.path) || !f.text.contains("<pre") {
+        return
+    }
+    f.text = highlight_html_code_blocks(f.text)
+}
+
+priv fn highlight_html_code_blocks(html: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(html.len() + html.len() / 2 + 256)
+    let i: u64 = 0
+    while i < html.len() {
+        let start_opt: Option<u64> = try { html.find_from("<pre", i)? }
+        let .Some(ps) = start_opt else {
+            out.push_str(html[i..html.len()])
+            break
+        }
+        // Verify tag boundary (`<pre>` or `<pre `)
+        if ps + 4 >= html.len() || (html.byte(ps + 4) != '>' && html.byte(ps + 4) != ' ' && html.byte(ps + 4) != '\t' && html.byte(ps + 4) != '\n') {
+            out.push_str(html[i..ps + 4])
+            i = ps + 4
+            continue
+        }
+        let pre_gt_opt: Option<u64> = try { html.find_from(">", ps + 4)? }
+        let .Some(pre_gt) = pre_gt_opt else {
+            out.push_str(html[i..html.len()])
+            break
+        }
+        let after_pre = pre_gt + 1
+        // Skip hidden diagram source blocks (`<pre class="mermaid" hidden>`) or blocks without `<code>`
+        let pre_attrs = html[ps + 4..pre_gt]
+        if pre_attrs.contains("hidden") || after_pre + 5 > html.len() || !html[after_pre..html.len()].starts_with("<code") {
+            out.push_str(html[i..after_pre])
+            i = after_pre
+            continue
+        }
+        let code_gt_opt: Option<u64> = try { html.find_from(">", after_pre + 5)? }
+        let .Some(code_gt) = code_gt_opt else {
+            out.push_str(html[i..html.len()])
+            break
+        }
+        let close_opt: Option<u64> = try { html.find_from("</code></pre>", code_gt + 1)? }
+        let .Some(ce) = close_opt else {
+            out.push_str(html[i..html.len()])
+            break
+        }
+
+        let code_attrs = html[after_pre + 5..code_gt]
+        let cls = extract_html_attr(code_attrs, "class")
+        let meta = extract_html_attr(code_attrs, "data-meta")
+        if meta.is_empty() {
+            meta = extract_html_attr(pre_attrs, "data-meta")
+        }
+        let lang = if cls.starts_with("language-") {
+            cls[9..cls.len()].clone()
+        } else {
+            extract_html_attr(pre_attrs, "data-lang")
+        }
+        // Only highlight Markdown code fences (<pre><code>) or explicit language/data-lang blocks; leave custom styled <pre class="..."><code> untouched!
+        if lang.is_empty() && !pre_attrs.trim().is_empty() {
+            out.push_str(html[i..ce + 13])
+            i = ce + 13
+            continue
+        }
+        out.push_str(html[i..ps])
+        let encoded_code = html[code_gt + 1..ce].clone()
+        let raw_code = html_decode_basic(encoded_code)
+
+        append_highlighted_figure(mut out, lang, meta, raw_code)
+        i = ce + 13
+    }
+    out.to_str() ?? html.clone()
+}
+
+priv fn push_encoded_data_code(mut out: std.bytes.Bytes, s: str) {
+    let raw = std.bytes.of_str(s)
+    let n = raw.len()
+    let seg: u64 = 0
+    for i in 0..n {
+        let b = raw[i]
+        let esc = match b {
+            '&' => "&amp;"
+            '<' => "&lt;"
+            '>' => "&gt;"
+            '"' => "&quot;"
+            '\n' => "&#xA;"
+            '\r' => ""
+            _ => ""
+        }
+        if b == '\r' {
+            if i > seg { out.push_bytes(raw[seg..i]) }
+            seg = i + 1
+        } else if !esc.is_empty() {
+            if i > seg { out.push_bytes(raw[seg..i]) }
+            out.push_str(esc)
+            seg = i + 1
+        }
+    }
+    if seg < n {
+        out.push_bytes(raw[seg..n])
+    }
+}
+
+priv fn push_styled_span(mut out: std.bytes.Bytes, text: str, c0: str, c1: str) {
+    if text.is_empty() { return }
+    out.push_str("<span style=\"--0:")
+    out.push_str(c0)
+    out.push_str(";--1:")
+    out.push_str(c1)
+    out.push_str("\">")
+    push_html_encoded_attr(mut out, text)
+    out.push_str("</span>")
+}
+
+priv fn push_styled_span_bytes(mut out: std.bytes.Bytes, raw: [u8], c0: str, c1: str) {
+    if raw.is_empty() { return }
+    out.push_str("<span style=\"--0:")
+    out.push_str(c0)
+    out.push_str(";--1:")
+    out.push_str(c1)
+    out.push_str("\">")
+    push_html_encoded_attr_bytes(mut out, raw)
+    out.push_str("</span>")
+}
+
+priv fn append_highlighted_figure(mut out: std.bytes.Bytes, lang: str, meta: str, raw_code: str) {
+    let title = extract_fence_title(meta)
+    let lang_low = to_ascii_lower(lang)
+    let is_terminal = lang_low == "sh" || lang_low == "bash" || lang_low == "shell" || lang_low == "zsh" || lang_low == "powershell" || lang_low == "pwsh" || lang_low == "console"
+    let frame_cls = if is_terminal { "code code-terminal" } else { "code code-code" }
+
+    out.push_str("<figure class=\"")
+    out.push_str(frame_cls)
+    if !title.is_empty() {
+        out.push_str(" has-title")
+    }
+    out.push_byte('"')
+    if !lang.is_empty() {
+        out.push_str(" data-language=\"")
+        push_html_encoded_attr(mut out, lang)
+        out.push_byte('"')
+    }
+    out.push_byte('>')
+    if !title.is_empty() || is_terminal {
+        out.push_str("<figcaption class=\"code-title\">")
+        push_html_encoded_attr(mut out, title)
+        out.push_str("</figcaption>")
+    }
+    out.push_str("<pre><code>")
+
+    let code_end = if raw_code.ends_with("\n") { raw_code.len() - 1 } else { raw_code.len() }
+    let trimmed_code = raw_code[0..code_end]
+    let lexer = syntax.start(map_syntax_lang(lang_low))
+    let spans: Vec<syntax.Span> = []
+    let cur_buf = std.bytes.Bytes.with_capacity(128)
+    let is_yaml = lang_low == "yaml" || lang_low == "yml"
+    let use_syntax = !is_yaml && !lang_low.is_empty() && lang_low != "text" && lang_low != "txt" && lang_low != "plain" && lang_low != "md" && lang_low != "markdown"
+
+    let raw_bytes = std.bytes.of_str(trimmed_code)
+    let line_start: u64 = 0
+    while true {
+        let nl_opt: Option<u64> = try { trimmed_code.find_from("\n", line_start)? }
+        let line_end = match nl_opt {
+            .Some(nl) => nl
+            .None => trimmed_code.len()
+        }
+        let line = trimmed_code[line_start..line_end]
+        out.push_str("<span class=\"line\">")
+        // Separate leading indentation spaces into `<span class="indent">...</span>`
+        let ind_end: u64 = 0
+        while ind_end < line.len() && (line.byte(ind_end) == ' ' || line.byte(ind_end) == '\t') {
+            ind_end = ind_end + 1
+        }
+        let body = if ind_end > 0 && ind_end < line.len() {
+            out.push_str("<span class=\"indent\">")
+            push_html_encoded_attr_bytes(mut out, raw_bytes[line_start..line_start + ind_end])
+            out.push_str("</span>")
+            line[ind_end..line.len()]
+        } else {
+            line
+        }
+
+        if body.is_empty() {
+            // Empty or whitespace-only line
+        } else if is_yaml {
+            highlight_yaml_line(body, mut out)
+        } else if use_syntax {
+            spans.clear()
+            syntax.lex_line(mut lexer, body, mut spans)
+            if spans.is_empty() {
+                push_styled_span(mut out, body, "#24292E", "#E1E4E8")
+            } else {
+                let body_bytes = std.bytes.of_str(body)
+                let pos: u64 = 0
+                let cur_c0 = ""
+                let cur_c1 = ""
+                cur_buf.clear()
+                for sp in spans {
+                    if sp.start > pos {
+                        if cur_c0 == "#24292E" && cur_c1 == "#E1E4E8" {
+                            cur_buf.push_bytes(body_bytes[pos..sp.start])
+                        } else {
+                            if cur_buf.len() > 0 {
+                                push_styled_span_bytes(mut out, cur_buf.view_of(), cur_c0, cur_c1)
+                                cur_buf.clear()
+                            }
+                            cur_c0 = "#24292E"
+                            cur_c1 = "#E1E4E8"
+                            cur_buf.push_bytes(body_bytes[pos..sp.start])
+                        }
+                    }
+                    let (c0, c1) = tone_colors(sp.tone)
+                    if cur_c0 == c0 && cur_c1 == c1 {
+                        cur_buf.push_bytes(body_bytes[sp.start..sp.end])
+                    } else {
+                        if cur_buf.len() > 0 {
+                            push_styled_span_bytes(mut out, cur_buf.view_of(), cur_c0, cur_c1)
+                            cur_buf.clear()
+                        }
+                        cur_c0 = c0
+                        cur_c1 = c1
+                        cur_buf.push_bytes(body_bytes[sp.start..sp.end])
+                    }
+                    pos = sp.end
+                }
+                if pos < body.len() {
+                    if cur_c0 == "#24292E" && cur_c1 == "#E1E4E8" {
+                        cur_buf.push_bytes(body_bytes[pos..body.len()])
+                    } else {
+                        if cur_buf.len() > 0 {
+                            push_styled_span_bytes(mut out, cur_buf.view_of(), cur_c0, cur_c1)
+                            cur_buf.clear()
+                        }
+                        cur_c0 = "#24292E"
+                        cur_c1 = "#E1E4E8"
+                        cur_buf.push_bytes(body_bytes[pos..body.len()])
+                    }
+                }
+                if cur_buf.len() > 0 {
+                    push_styled_span_bytes(mut out, cur_buf.view_of(), cur_c0, cur_c1)
+                }
+            }
+        } else {
+            push_styled_span(mut out, body, "#24292E", "#E1E4E8")
+        }
+        out.push_str("</span>\n")
+
+        if nl_opt is .Some(nl) {
+            line_start = nl + 1
+        } else {
+            break
+        }
+    }
+
+    out.push_str("</code></pre><button class=\"code-copy\" type=\"button\" title=\"Copy\" data-code=\"")
+    push_encoded_data_code(mut out, trimmed_code)
+    out.push_str("\">Copy</button></figure>")
+}
+
+priv fn map_syntax_lang(lang: str) -> str {
+    match lang {
+        "cs" | "csharp" | "c#" => "c"
+        "ts" | "typescript" | "js" | "javascript" | "jsx" | "tsx" => "js"
+        "sh" | "bash" | "shell" | "zsh" | "powershell" | "pwsh" => "sh"
+        "toml" | "ini" | "yml" | "yaml" => "toml"
+        "json" | "jsonc" => "json"
+        "py" | "python" => "python"
+        "rs" | "rust" => "rust"
+        "blood" => "blood"
+        "sql" => "sql"
+        "diff" => "diff"
+        _ => lang.clone()
+    }
+}
+
+priv fn tone_colors(tone: syntax.Tone) -> (str, str) {
+    match tone {
+        .Keyword => ("#D73A49", "#F97583")
+        .StringLit => ("#032F62", "#9ECBFF")
+        .Comment => ("#616972", "#99A0A6")
+        .Number | .Constant => ("#005CC5", "#79B8FF")
+        .Type => ("#6F42C1", "#B392F0")
+        .Function => ("#6F42C1", "#B392F0")
+        .Property => ("#1E7734", "#85E89D")
+        .Operator => ("#D73A49", "#F97583")
+        .Addition => ("#1E7734", "#85E89D")
+        .Deletion => ("#B31D28", "#FDAEB7")
+        _ => ("#24292E", "#E1E4E8")
+    }
+}
+
+priv fn highlight_yaml_line(line: str, mut out: std.bytes.Bytes) {
+    let trimmed = line.trim()
+    if trimmed.is_empty() {
+        return
+    }
+    if trimmed.starts_with("#") {
+        push_styled_span(mut out, line, "#616972", "#99A0A6")
+        return
+    }
+    let colon: Option<u64> = try { line.find(":")? }
+    if colon is .Some(cp) && !trimmed.starts_with("\"") && !trimmed.starts_with("'") && !trimmed.starts_with("-") {
+        let key_part = line[0..cp].clone()
+        let rest = line[cp..line.len()].clone()
+        push_styled_span(mut out, key_part, "#1E7734", "#85E89D")
+        if rest.len() > 1 {
+            let after_colon = rest[1..rest.len()].clone()
+            let sp: u64 = 0
+            while sp < after_colon.len() && after_colon.byte(sp) == ' ' { sp = sp + 1 }
+            push_styled_span(mut out, rest[0..1 + sp].clone(), "#24292E", "#E1E4E8")
+            let val = after_colon[sp..after_colon.len()].clone()
+            if !val.is_empty() {
+                let vt = val.trim()
+                if vt == "true" || vt == "false" || vt == "null" {
+                    push_styled_span(mut out, val, "#005CC5", "#79B8FF")
+                } else {
+                    push_styled_span(mut out, val, "#032F62", "#9ECBFF")
+                }
+            }
+        } else {
+            push_styled_span(mut out, ":", "#24292E", "#E1E4E8")
+        }
+    } else {
+        push_styled_span(mut out, line, "#24292E", "#E1E4E8")
+    }
+}
+
+priv fn generate_code_css() -> str {
+    ".code { position: relative; margin: 1rem 0; border-radius: 0.5rem; overflow: hidden; }\n.code pre { margin: 0; padding: 0.75rem 1rem; overflow-x: auto; background: var(--code-background); color: var(--code-foreground); }\n.code pre.wrap { white-space: pre-wrap; }\n.code code { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }\n.code .line { display: inline-block; min-width: 100%; }\n.code .line.mark { background: var(--code-mark); }\n.code .line.ins { background: var(--code-ins); }\n.code .line.del { background: var(--code-del); }\n.code .line-number { display: inline-block; min-width: 2ch; margin-right: 1.5ch; text-align: right; opacity: 0.5; user-select: none; }\n.code mark { background: var(--code-mark); color: inherit; }\n.code ins { background: var(--code-ins); text-decoration: none; }\n.code del { background: var(--code-del); text-decoration: none; }\n.code-title { padding: 0.4rem 1rem; font-size: 0.85em; background: var(--code-title-background); color: var(--code-foreground); }\n.code-copy { position: absolute; top: 0.4rem; right: 0.4rem; font-size: 0.75em; opacity: 0.6; }\n.code:not(:hover) .code-copy { opacity: 0; }\n.code-section summary { cursor: pointer; opacity: 0.7; }\n.twoslash-hover { position: relative; border-bottom: 1px dotted currentColor; }\n.twoslash-popup { display: none; position: absolute; left: 0; top: 100%; z-index: 10; width: max-content; max-width: min(40rem, 100vw - 1rem); padding: 0.5rem; border-radius: 0.3rem; background: var(--code-background); box-shadow: 0 2px 8px rgb(0 0 0 / 30%); white-space: normal; overflow-wrap: anywhere; }\n.twoslash-popup .code { margin: 0; }\n.twoslash-popup pre { white-space: pre-wrap; }\n/* Fixed, under or over its symbol, and against the edge of the window when it has no room to its right: the code block, which scrolls, does not cut the popup off. */\n@supports (anchor-scope: all) {\n  .twoslash-hover { anchor-name: --twoslash-hover; anchor-scope: --twoslash-hover; }\n  .twoslash-popup { position: fixed; position-anchor: --twoslash-hover; inset: anchor(bottom) auto auto max(0px, anchor(left)); position-try-fallbacks: flip-block, --twoslash-edge, --twoslash-edge flip-block; }\n  @position-try --twoslash-edge { left: auto; right: 0; }\n}\n.twoslash-hover:hover > .twoslash-popup, .twoslash-hover:focus > .twoslash-popup { display: block; }\n.twoslash-error-underline { text-decoration: underline wavy red; }\n.twoslash-error, .twoslash-query { display: block; margin: 0.25rem 0; padding: 0.25rem 0.5rem; white-space: normal; }\n:root .code { --code-background: #fff; --code-foreground: #24292e; --code-title-background: #f6f8fa; --code-mark: #9fb6ff80; --code-ins: #94c68480; --code-del: #fea09280; }\n:root .code span[style^='--'] { color: var(--0, inherit); font-style: var(--0fs, inherit); font-weight: var(--0fw, inherit); text-decoration: var(--0td, inherit); }\n@media (prefers-color-scheme: dark) {\n:root:not([data-theme]) .code { --code-background: #24292e; --code-foreground: #e1e4e8; --code-title-background: #1f2428; --code-mark: #264a8980; --code-ins: #26561c80; --code-del: #81322b80; }\n:root:not([data-theme]) .code span[style^='--'] { color: var(--1, inherit); font-style: var(--1fs, inherit); font-weight: var(--1fw, inherit); text-decoration: var(--1td, inherit); }\n}\n:root[data-theme='dark'] .code { --code-background: #24292e; --code-foreground: #e1e4e8; --code-title-background: #1f2428; --code-mark: #264a8980; --code-ins: #26561c80; --code-del: #81322b80; }\n:root[data-theme='dark'] .code span[style^='--'] { color: var(--1, inherit); font-style: var(--1fs, inherit); font-weight: var(--1fw, inherit); text-decoration: var(--1td, inherit); }\n"
+}

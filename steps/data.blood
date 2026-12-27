@@ -1,0 +1,110 @@
+namespace douze
+
+/// Output of running one workflow step.
+pub struct StepResult {
+    pub files: Vec<VirtualFile>,
+    pub site_scope: Option<SiteScope>,
+    pub folder_scopes: Vec<FolderScope>,
+    pub default_scope: Option<Node>,
+}
+
+pub fn StepResult.files_only(move files: Vec<VirtualFile>) -> StepResult {
+    StepResult {
+        files: move files,
+        site_scope: .None,
+        folder_scopes: [],
+        default_scope: .None,
+    }
+}
+
+/// `uses: data`: parses YAML, JSON, XML, TOML, CSV, TSV files into a site scope or folder scopes.
+pub fn run_data_step(def: StepDefinition, files: Vec<VirtualFile>, ctx: BuildContext) -> StepResult fails { DouzeError } {
+    let scope_kind = if def.with_opts.obj_get("scope") is .Some(.Str(s)) { s } else { "" }
+    if scope_kind != "site" && scope_kind != "folder" {
+        fail err("option 'scope' of step '${def.name}' must be 'site' or 'folder', not '$scope_kind'")
+    }
+    let is_site = scope_kind == "site"
+    let root = if def.with_opts.obj_get("root") is .Some(.Str(r)) && !r.is_empty() {
+        vpath_dir(r)
+    } else if is_site {
+        ctx.site.data_folder.clone()
+    } else {
+        ctx.site.content_folder.clone()
+    }
+
+    let parsed_vals: Vec<Node> = []
+    for f in files {
+        if !vpath_in_dir(f.path, root) {
+            fail err("data file '${f.path}' is not under root '$root'")
+        }
+        let val = parse_data_file(f.path, f.text)?
+        parsed_vals.push(move val)
+    }
+
+    if is_site {
+        let site_obj = Node.empty_obj()
+        for i in 0..files.len() {
+            let rel = vpath_strip_root(files[i].path, root)
+            let stripped = if rel.starts_with("/") { rel[1..rel.len()].clone() } else { rel }
+            let segs = stripped.split("/")
+            if segs.is_empty() { continue }
+            let last_idx = segs.len() - 1
+            segs[last_idx] = vpath_stem(segs[last_idx])
+            set_nested_obj(mut site_obj, segs, 0, parsed_vals[i].clone())
+        }
+        StepResult {
+            files: [],
+            site_scope: .Some(SiteScope { source: "step:${def.name}", values: move site_obj }),
+            folder_scopes: [],
+            default_scope: .None,
+        }
+    } else {
+        let folders: Vec<FolderScope> = []
+        for i in 0..files.len() {
+            let val = parsed_vals[i].clone()
+            if val.is_null() { continue }
+            let .Obj(entries) = val else {
+                fail err("folder data file '${files[i].path}' must contain a mapping")
+            }
+            let dir = vpath_get_dir(files[i].path)
+            let found_idx: Option<u64> = .None
+            for j in 0..folders.len() {
+                if folders[j].directory == dir {
+                    found_idx = .Some(j)
+                    break
+                }
+            }
+            if found_idx is .Some(j) {
+                for e in entries {
+                    folders[j].values.obj_set(e.key, e.value.clone())
+                }
+            } else {
+                let obj = Node.empty_obj()
+                for e in entries {
+                    obj.obj_set(e.key, e.value.clone())
+                }
+                folders.push(FolderScope { directory: dir, values: move obj })
+            }
+        }
+        StepResult {
+            files: [],
+            site_scope: .None,
+            folder_scopes: move folders,
+            default_scope: .None,
+        }
+    }
+}
+
+priv fn set_nested_obj(mut target: Node, segs: Vec<str>, idx: u64, move val: Node) {
+    if idx + 1 >= segs.len() {
+        target.obj_set(segs[idx], move val)
+        return
+    }
+    let key = segs[idx]
+    let child = match target.obj_get(key) {
+        .Some(existing) if existing is .Obj(_) => move existing
+        _ => Node.empty_obj()
+    }
+    set_nested_obj(mut child, segs, idx + 1, move val)
+    target.obj_set(key, move child)
+}

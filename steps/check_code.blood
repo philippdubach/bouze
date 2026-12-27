@@ -1,0 +1,211 @@
+namespace douze
+
+/// `uses: check-markdown`: verifies Markdown files for unclosed code fences.
+pub fn run_check_markdown_step(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+    parallelism: u64,
+) -> StepResult needs { std.tasks.Tasks } fails { DouzeError } {
+    let default_match = GlobSet.parse(["**/*.md"])
+    let match_set = if def.match_globs.is_empty() { default_match } else { GlobSet.parse(def.match_globs) }
+
+    let workers = effective_workers(parallelism, files.len(), 32u64)
+    if workers <= 1u64 {
+        for f in files {
+            check_one_markdown_file(f, match_set)?
+        }
+    } else {
+        let errs = std.tasks.run_workers(workers, |wid| {
+            let (s, e) = worker_range(wid, workers, files.len())
+            for i in s..e {
+                let r = try { check_one_markdown_file(files[i], match_set)? }
+                if r is .Err(ev) {
+                    return Option.Some(ev.msg.clone())
+                }
+            }
+            Option.None
+        })
+        for eopt in errs {
+            if eopt is .Some(msg) {
+                fail err(msg)
+            }
+        }
+    }
+
+    StepResult.files_only(move files)
+}
+
+priv fn check_one_markdown_file(f: VirtualFile, match_set: GlobSet) fails { DouzeError } {
+    if f.is_binary || !match_set.is_match(f.path) { return }
+    let lines = split_lines_keep_nl(f.text)
+    let in_fence = false
+    let fence_ch: u8 = 0u8
+    let fence_len: u64 = 0
+    let open_line: u64 = 0
+    for idx in 0..lines.len() {
+        let line = lines[idx]
+        let s: u64 = 0
+        while s < line.len() && s < 3 && line.byte(s) == ' ' { s = s + 1 }
+        if !in_fence {
+            if s < line.len() && (line.byte(s) == '`' || line.byte(s) == '~') {
+                let ch = line.byte(s)
+                let k = s
+                while k < line.len() && line.byte(k) == ch { k = k + 1 }
+                if k - s >= 3 {
+                    let info = line[k..line.len()].trim()
+                    if ch != '`' || !info.contains("`") {
+                        in_fence = true
+                        fence_ch = ch
+                        fence_len = k - s
+                        open_line = idx + 1
+                    }
+                }
+            }
+        } else {
+            let k = s
+            while k < line.len() && line.byte(k) == fence_ch { k = k + 1 }
+            if k - s >= fence_len && line[k..line.len()].trim().is_empty() {
+                in_fence = false
+            }
+        }
+    }
+    if in_fence {
+        fail err("check-markdown: ${f.path}: unclosed code fence starting at line $open_line")
+    }
+}
+
+/// `uses: check-code`: validates code blocks in HTML pages (JSON, YAML, TOML, and `douze.yml` workflow schemas).
+pub fn run_check_code_step(
+    def: StepDefinition,
+    move files: Vec<VirtualFile>,
+    parallelism: u64,
+) -> StepResult needs { std.sys.Stdio, std.tasks.Tasks } fails { DouzeError } {
+    let warnings = check_code_validate_files_par(def, files, parallelism)?
+    for w in warnings {
+        std.sys.Stdio.eprintln("warn: $w")
+    }
+    StepResult.files_only(move files)
+}
+
+pub fn check_code_validate_files(
+    def: StepDefinition,
+    files: Vec<VirtualFile>,
+) -> Vec<str> needs { std.tasks.Tasks } fails { DouzeError } {
+    check_code_validate_files_par(def, files, 0u64)?
+}
+
+pub fn check_code_validate_files_par(
+    def: StepDefinition,
+    files: Vec<VirtualFile>,
+    parallelism: u64,
+) -> Vec<str> needs { std.tasks.Tasks } fails { DouzeError } {
+    let default_match = GlobSet.parse(["**/*.html"])
+    let match_set = if def.match_globs.is_empty() { default_match } else { GlobSet.parse(def.match_globs) }
+    let skip_word = if def.with_opts.obj_get("skip") is .Some(.Str(s)) { s } else { "nocheck" }
+    let warn_only = def.with_opts.obj_get("errors") == .Some(.Str("warn"))
+    let ignore_globs: Vec<str> = []
+    if def.with_opts.obj_get("ignore") is .Some(ig) {
+        match ig {
+            .Str(s) => ignore_globs.push(s.clone())
+            .List(items) => {
+                for it in items {
+                    if it is .Str(s) { ignore_globs.push(s.clone()) }
+                }
+            }
+            _ => {}
+        }
+    }
+    let has_ignore = !ignore_globs.is_empty()
+    let ignore_set = GlobSet.parse(ignore_globs)
+
+    let workers = effective_workers(parallelism, files.len(), 16u64)
+    if workers <= 1u64 {
+        let warnings: Vec<str> = []
+        for f in files {
+            if f.is_binary || !match_set.is_match(f.path) || (has_ignore && ignore_set.is_match(f.path)) {
+                continue
+            }
+            if !f.text.contains("<pre") { continue }
+            check_html_code_fences(f.path, f.text, skip_word, warn_only, mut warnings)?
+        }
+        return warnings
+    }
+
+    let results = std.tasks.run_workers(workers, |wid| {
+        let (s, e) = worker_range(wid, workers, files.len())
+        let local_warns: Vec<str> = []
+        for i in s..e {
+            let f = files[i]
+            if f.is_binary || !match_set.is_match(f.path) || (has_ignore && ignore_set.is_match(f.path)) {
+                continue
+            }
+            if !f.text.contains("<pre") { continue }
+            let r = try { check_html_code_fences(f.path, f.text, skip_word, warn_only, mut local_warns)? }
+            if r is .Err(ev) {
+                return (local_warns, Option.Some(ev.msg.clone()))
+            }
+        }
+        (local_warns, Option.None)
+    })
+
+    let warnings: Vec<str> = []
+    for res in move results {
+        if res.1 is .Some(msg) {
+            fail err(msg)
+        }
+        for w in move res.0 {
+            warnings.push(move w)
+        }
+    }
+    warnings
+}
+
+priv fn check_html_code_fences(page_path: str, html: str, skip_word: str, warn_only: bool, mut warnings: Vec<str>) fails { DouzeError } {
+    let i: u64 = 0
+    while i < html.len() {
+        let start_opt: Option<u64> = try { html.find_from("<pre><code", i)? }
+        let .Some(ps) = start_opt else { break }
+        let gt_opt: Option<u64> = try { html.find_from(">", ps + 10)? }
+        let .Some(gt) = gt_opt else { break }
+        let close_opt: Option<u64> = try { html.find_from("</code></pre>", gt + 1)? }
+        let .Some(ce) = close_opt else { break }
+
+        let attrs = html[ps + 10..gt].clone()
+        let cls = extract_html_attr(attrs, "class")
+        let meta = extract_html_attr(attrs, "data-meta")
+        let lang = if cls.starts_with("language-") { to_ascii_lower(cls[9..cls.len()].clone()) } else { "" }
+        let raw_code = html_decode_basic(html[gt + 1..ce].clone())
+
+        let skip = (!skip_word.is_empty() && meta.contains(skip_word))
+            || meta.contains("no-check")
+            || meta.contains("invalid")
+        if !skip && !raw_code.trim().is_empty() {
+            let err_msg: str = ""
+            if lang == "json" {
+                let res: Option<Node> = try { parse_json(raw_code)? }
+                if res is .None {
+                    err_msg = "invalid json fence"
+                }
+            } else if lang == "toml" {
+                let res: Option<Node> = try { parse_toml(raw_code)? }
+                if res is .None {
+                    err_msg = "invalid toml fence"
+                }
+            } else if lang == "yaml" || lang == "yml" {
+                let yres: Option<yaml.Doc> = try { yaml.parse_all(raw_code)? }
+                if yres is .None {
+                    err_msg = "invalid yaml fence"
+                }
+            }
+            if !err_msg.is_empty() {
+                let full_msg = "check-code: $page_path: $err_msg"
+                if warn_only {
+                    warnings.push(move full_msg)
+                } else {
+                    fail err(full_msg)
+                }
+            }
+        }
+        i = ce + 13
+    }
+}

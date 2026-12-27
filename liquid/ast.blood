@@ -1,0 +1,477 @@
+namespace douze
+
+@derive(Copy, Eq, Show)
+pub enum EncoderKind {
+    Html,
+    Xml,
+    Json,
+    None,
+}
+
+pub fn encoder_for_content_type(ct: str) -> EncoderKind {
+    if ct == "text/html" || ct == "text/markdown" {
+        .Html
+    } else if ct == "application/xml" || ct == "text/xml" || ct.ends_with("+xml") {
+        .Xml
+    } else if ct == "application/json" || ct.ends_with("+json") {
+        .Json
+    } else {
+        .None
+    }
+}
+
+/// Append HTML-escaped text directly into `out`, copying clean runs in bulk with zero temporary strings.
+pub fn push_html_encoded(mut out: std.bytes.Bytes, s: str) {
+    let raw = std.bytes.of_str(s)
+    let n = raw.len()
+    let seg: u64 = 0
+    for i in 0..n {
+        let b = raw[i]
+        let esc = match b {
+            '&' => "&amp;"
+            '<' => "&lt;"
+            '>' => "&gt;"
+            '"' => "&quot;"
+            '\'' => "&#x27;"
+            _ => ""
+        }
+        if !esc.is_empty() {
+            if i > seg {
+                out.push_bytes(raw[seg..i])
+            }
+            out.push_str(esc)
+            seg = i + 1
+        }
+    }
+    if seg < n {
+        out.push_bytes(raw[seg..n])
+    }
+}
+
+/// Append HTML attribute/text-escaped bytes directly into `out` (leaves `'` unescaped).
+pub fn push_html_encoded_attr(mut out: std.bytes.Bytes, s: str) {
+    let raw = std.bytes.of_str(s)
+    let n = raw.len()
+    let seg: u64 = 0
+    for i in 0..n {
+        let b = raw[i]
+        let esc = match b {
+            '&' => "&amp;"
+            '<' => "&lt;"
+            '>' => "&gt;"
+            '"' => "&quot;"
+            _ => ""
+        }
+        if !esc.is_empty() {
+            if i > seg {
+                out.push_bytes(raw[seg..i])
+            }
+            out.push_str(esc)
+            seg = i + 1
+        }
+    }
+    if seg < n {
+        out.push_bytes(raw[seg..n])
+    }
+}
+
+pub fn push_html_encoded_attr_bytes(mut out: std.bytes.Bytes, raw: [u8]) {
+    let n = raw.len()
+    let seg: u64 = 0
+    for i in 0..n {
+        let b = raw[i]
+        let esc = match b {
+            '&' => "&amp;"
+            '<' => "&lt;"
+            '>' => "&gt;"
+            '"' => "&quot;"
+            _ => ""
+        }
+        if !esc.is_empty() {
+            if i > seg {
+                out.push_bytes(raw[seg..i])
+            }
+            out.push_str(esc)
+            seg = i + 1
+        }
+    }
+    if seg < n {
+        out.push_bytes(raw[seg..n])
+    }
+}
+
+pub fn push_xml_encoded(mut out: std.bytes.Bytes, s: str) {
+    let raw = std.bytes.of_str(s)
+    let n = raw.len()
+    let seg: u64 = 0
+    for i in 0..n {
+        let b = raw[i]
+        let esc = match b {
+            '&' => "&amp;"
+            '<' => "&lt;"
+            '>' => "&gt;"
+            '"' => "&quot;"
+            '\'' => "&#39;"
+            _ => ""
+        }
+        if !esc.is_empty() {
+            if i > seg {
+                out.push_bytes(raw[seg..i])
+            }
+            out.push_str(esc)
+            seg = i + 1
+        }
+    }
+    if seg < n {
+        out.push_bytes(raw[seg..n])
+    }
+}
+
+pub fn push_json_str_encoded(mut out: std.bytes.Bytes, s: str) {
+    let raw = std.bytes.of_str(s)
+    let n = raw.len()
+    let seg: u64 = 0
+    for i in 0..n {
+        let b = raw[i]
+        let esc = match b {
+            '"' => "\\\""
+            '\\' => "\\\\"
+            '\n' => "\\n"
+            '\r' => "\\r"
+            '\t' => "\\t"
+            _ => ""
+        }
+        if !esc.is_empty() {
+            if i > seg {
+                out.push_bytes(raw[seg..i])
+            }
+            out.push_str(esc)
+            seg = i + 1
+        }
+    }
+    if seg < n {
+        out.push_bytes(raw[seg..n])
+    }
+}
+
+pub fn push_encoded_output(mut out: std.bytes.Bytes, s: str, enc: EncoderKind) {
+    match enc {
+        .Html => push_html_encoded(mut out, s)
+        .Xml => push_xml_encoded(mut out, s)
+        .Json => push_json_str_encoded(mut out, s)
+        .None => out.push_str(s)
+    }
+}
+
+pub fn html_encode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    push_html_encoded(mut out, s)
+    out.to_str() ?? s.clone()
+}
+
+/// HTML attribute/text encoding matching Douze's HeadingScanner.EncodeAttribute (leaves `'` unescaped).
+pub fn html_encode_attr(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    push_html_encoded_attr(mut out, s)
+    out.to_str() ?? s.clone()
+}
+
+pub fn xml_encode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    push_xml_encoded(mut out, s)
+    out.to_str() ?? s.clone()
+}
+
+pub fn json_str_encode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    push_json_str_encoded(mut out, s)
+    out.to_str() ?? s.clone()
+}
+
+pub fn encode_output(s: str, enc: EncoderKind) -> str {
+    match enc {
+        .Html => html_encode(s)
+        .Xml => xml_encode(s)
+        .Json => json_str_encode(s)
+        .None => s.clone()
+    }
+}
+
+/// Evaluated Liquid value with raw (skip-encoding) flag.
+pub struct LiquidVal {
+    pub node: Node,
+    pub raw: bool,
+}
+
+pub fn LiquidVal.of(move n: Node) -> LiquidVal {
+    LiquidVal { node: move n, raw: false }
+}
+
+pub fn LiquidVal.raw_str(s: str) -> LiquidVal {
+    LiquidVal { node: .Str(s.clone()), raw: true }
+}
+
+/// Quick check whether text contains any Liquid delimiter `{{`, `{%`, or `{#`.
+pub fn has_liquid_syntax(text: str) -> bool {
+    let i: u64 = 0
+    while i + 1 < text.len() {
+        if text.byte(i) == '{' {
+            let next = text.byte(i + 1)
+            if next == '{' || next == '%' || next == '#' {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    false
+}
+
+/// Protects Markdown fenced code blocks (and math blocks if enabled) from Liquid parsing.
+pub struct FenceTable {
+    pub entries: Vec<str>,
+}
+
+pub fn fence_protect(text: str, protect_math: bool) -> (str, FenceTable) {
+    let entries: Vec<str> = []
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let lines = split_lines_keep_nl(text)
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i]
+        let trimmed_start = skip_indent_up_to_3(line)
+        let fence_ch: u8 = 0u8
+        let fence_len: u64 = 0
+        if trimmed_start < line.len() {
+            let ch = line.byte(trimmed_start)
+            if ch == '`' || ch == '~' {
+                let k = trimmed_start
+                while k < line.len() && line.byte(k) == ch {
+                    k = k + 1
+                }
+                let run = k - trimmed_start
+                if run >= 3 {
+                    // For backtick fence, info string cannot contain backtick
+                    let bad = false
+                    if ch == '`' {
+                        for m in k..line.len() {
+                            if line.byte(m) == '`' {
+                                bad = true
+                                break
+                            }
+                        }
+                    }
+                    if !bad {
+                        fence_ch = ch
+                        fence_len = run
+                    }
+                }
+            }
+        }
+        if fence_len >= 3 {
+            let block = std.bytes.Bytes.new()
+            block.push_str(line)
+            i = i + 1
+            while i < lines.len() {
+                let cur = lines[i]
+                block.push_str(cur)
+                i = i + 1
+                let cs = skip_indent_up_to_3(cur)
+                let ck = cs
+                while ck < cur.len() && cur.byte(ck) == fence_ch {
+                    ck = ck + 1
+                }
+                if ck - cs >= fence_len && is_rest_line_ws(cur, ck) {
+                    break
+                }
+            }
+            let block_str = block.to_str() ?? ""
+            if has_liquid_syntax(block_str) {
+                let idx = entries.len()
+                entries.push(move block_str)
+                out.push_str("\x01DZ_FENCE_${idx}\x02")
+            } else {
+                out.push_str(block_str)
+            }
+        } else if protect_math && trimmed_start + 2 <= line.len() && line.byte(trimmed_start) == '$' && line.byte(trimmed_start + 1) == '$' {
+            let block = std.bytes.Bytes.new()
+            block.push_str(line)
+            let rest_trimmed = line[trimmed_start + 2..line.len()].trim()
+            let closed_same = rest_trimmed.len() >= 2
+                && rest_trimmed.byte(rest_trimmed.len() - 2) == '$'
+                && rest_trimmed.byte(rest_trimmed.len() - 1) == '$'
+            i = i + 1
+            if !closed_same {
+                while i < lines.len() {
+                    let cur = lines[i]
+                    block.push_str(cur)
+                    i = i + 1
+                    let ct = cur.trim()
+                    if ct.len() >= 2 && ct.byte(ct.len() - 2) == '$' && ct.byte(ct.len() - 1) == '$' {
+                        break
+                    }
+                }
+            }
+            let block_str = block.to_str() ?? ""
+            if has_liquid_syntax(block_str) {
+                let idx = entries.len()
+                entries.push(move block_str)
+                out.push_str("\x01DZ_FENCE_${idx}\x02")
+            } else {
+                out.push_str(block_str)
+            }
+        } else {
+            out.push_str(line)
+            i = i + 1
+        }
+    }
+    let res = out.to_str() ?? text.clone()
+    (res, FenceTable { entries: move entries })
+}
+
+pub fn FenceTable.restore(ft: FenceTable, text: str) -> str {
+    if ft.entries.is_empty() {
+        return text.clone()
+    }
+    let res = text.clone()
+    for i in 0..ft.entries.len() {
+        let placeholder = "\x01DZ_FENCE_${i}\x02"
+        if res.contains(placeholder) {
+            res = res.replace(placeholder, ft.entries[i])
+        }
+    }
+    res
+}
+
+pub fn split_lines_keep_nl(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '\n' {
+            out.push(text[start..i + 1].clone())
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start < text.len() {
+        out.push(text[start..text.len()].clone())
+    }
+    out
+}
+
+priv fn skip_indent_up_to_3(s: str) -> u64 {
+    let i: u64 = 0
+    while i < s.len() && i < 3 && s.byte(i) == ' ' {
+        i = i + 1
+    }
+    i
+}
+
+priv fn is_rest_line_ws(s: str, from: u64) -> bool {
+    for i in from..s.len() {
+        let b = s.byte(i)
+        if b != ' ' && b != '\t' && b != '\r' && b != '\n' {
+            return false
+        }
+    }
+    true
+}
+
+// ============================================================
+// Liquid AST Definitions
+// ============================================================
+
+pub enum IndexStep {
+    Prop(str),
+    ExprIndex(Box<Expr>),
+}
+
+pub struct FilterArg {
+    pub name: str, // empty for positional argument
+    pub value: Expr,
+}
+
+pub struct FilterCall {
+    pub name: str,
+    pub args: Vec<FilterArg>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum BinOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Contains,
+    And,
+    Or,
+}
+
+pub enum Expr {
+    LitNull,
+    LitBool(bool),
+    LitInt(i64),
+    LitFloat(f64),
+    LitStr(str),
+    LitEmpty,
+    LitBlank,
+    Var { root: str, steps: Vec<IndexStep> },
+    Range { start: Box<Expr>, end: Box<Expr> },
+    Filter { input: Box<Expr>, calls: Vec<FilterCall> },
+    Binary { op: BinOp, left: Box<Expr>, right: Box<Expr> },
+    Not(Box<Expr>),
+}
+
+pub struct IfBranch {
+    pub cond: Expr,
+    pub body: Vec<Stmt>,
+}
+
+pub struct WhenBranch {
+    pub values: Vec<Expr>,
+    pub body: Vec<Stmt>,
+}
+
+pub struct NamedArg {
+    pub name: str,
+    pub value: Expr,
+}
+
+pub enum Stmt {
+    Text(str),
+    Output(Expr),
+    Assign { name: str, value: Expr },
+    Capture { name: str, body: Vec<Stmt> },
+    If { branches: Vec<IfBranch>, else_body: Vec<Stmt> },
+    Unless { cond: Expr, body: Vec<Stmt>, else_body: Vec<Stmt> },
+    For {
+        var_name: str,
+        collection: Expr,
+        limit: Option<Expr>,
+        offset: Option<Expr>,
+        reversed: bool,
+        body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
+    },
+    Case {
+        target: Expr,
+        whens: Vec<WhenBranch>,
+        else_body: Vec<Stmt>,
+    },
+    Include {
+        template_expr: Expr,
+        args: Vec<NamedArg>,
+        isolated: bool,
+    },
+    Break,
+    Continue,
+    Increment(str),
+    Decrement(str),
+    Cycle { group: str, items: Vec<Expr> },
+}
+
+pub struct LiquidTemplate {
+    pub stmts: Vec<Stmt>,
+}

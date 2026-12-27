@@ -1,0 +1,658 @@
+namespace douze
+
+pub struct AsideOptions {
+    pub tag: str,
+    pub css_class: str,
+    pub kinds: Vec<str>,
+    pub titles: Node,
+}
+
+pub fn AsideOptions.default() -> AsideOptions {
+    AsideOptions {
+        tag: "aside",
+        css_class: "aside",
+        kinds: [],
+        titles: Node.empty_obj(),
+    }
+}
+
+pub struct TabsOptions {
+    pub enabled: bool,
+    pub output: str,
+    pub url: str,
+}
+
+pub fn TabsOptions.default() -> TabsOptions {
+    TabsOptions { enabled: false, output: "", url: "" }
+}
+
+pub struct MathOptions {
+    pub enabled: bool,
+    pub output: str,
+    pub macros: Node,
+}
+
+pub fn MathOptions.default() -> MathOptions {
+    MathOptions { enabled: false, output: "", macros: Node.empty_obj() }
+}
+
+pub struct MarkdownOptions {
+    pub extensions: Vec<str>,
+    pub aside: AsideOptions,
+    pub tabs: TabsOptions,
+    pub math: MathOptions,
+    pub mermaid: bool,
+    pub graphviz: bool,
+    pub charts: bool,
+    pub code_class_prefix: str,
+    pub links_mode: str,
+    pub broken_links: str,
+}
+
+pub fn MarkdownOptions.default() -> MarkdownOptions {
+    MarkdownOptions {
+        extensions: ["pipetables", "footnotes", "tasklists", "autolinks"],
+        aside: AsideOptions.default(),
+        tabs: TabsOptions.default(),
+        math: MathOptions.default(),
+        mermaid: false,
+        graphviz: false,
+        charts: false,
+        code_class_prefix: "language-",
+        links_mode: "auto",
+        broken_links: "warn",
+    }
+}
+
+pub struct SiteOptions {
+    pub content_folder: str,
+    pub data_folder: str,
+    pub includes_folder: str,
+    pub shortcodes_folder: str,
+    pub output_folder: str,
+    pub url: str,
+    pub theme: str,
+    pub sitemap: bool,
+    pub liquid_tag: bool,
+    pub parallelism: u64,
+}
+
+pub fn SiteOptions.default() -> SiteOptions {
+    SiteOptions {
+        content_folder: "/_content/",
+        data_folder: "/_data/",
+        includes_folder: "/_includes/",
+        shortcodes_folder: "/_shortcodes/",
+        output_folder: "_site",
+        url: "",
+        theme: "",
+        sitemap: true,
+        liquid_tag: false,
+        parallelism: 0,
+    }
+}
+
+/// Site settings node exposed as `site` in the settings scope (e.g. `site.url`).
+pub fn SiteOptions.to_settings_node(s: SiteOptions) -> Node {
+    let root = Node.empty_obj()
+    let site_obj = Node.empty_obj()
+    if !s.url.is_empty() {
+        site_obj.obj_set("url", .Str(s.url.clone()))
+    }
+    if site_obj.obj_len() > 0 {
+        root.obj_set("site", move site_obj)
+    }
+    root
+}
+
+pub struct StepDefinition {
+    pub name: str,
+    pub inputs: Vec<str>,
+    pub needs: Vec<str>,
+    pub match_globs: Vec<str>,
+    pub uses: str,
+    pub run_cmd: str,
+    pub mode: str,
+    pub group_by: str,
+    pub with_opts: Node,
+    pub outputs: Vec<str>,
+    pub enabled: bool,
+}
+
+pub fn StepDefinition.new(name: str) -> StepDefinition {
+    StepDefinition {
+        name: name.clone(),
+        inputs: [],
+        needs: [],
+        match_globs: [],
+        uses: "",
+        run_cmd: "",
+        mode: "batch",
+        group_by: "",
+        with_opts: Node.empty_obj(),
+        outputs: [],
+        enabled: true,
+    }
+}
+
+pub struct WorkflowDefinition {
+    pub steps: Vec<StepDefinition>,
+    pub source_file: str,
+}
+
+pub struct LoadedWorkflow {
+    pub site: SiteOptions,
+    pub markdown: MarkdownOptions,
+    pub workflow: WorkflowDefinition,
+}
+
+/// Known built-in step IDs (used for both workflow loading and `check-code` douze.yml validation).
+pub fn is_known_builtin_step(uses: str) -> bool {
+    match uses {
+        "data" | "frontmatter" | "parse" | "dotnet-api" | "api-pages" | "markdown"
+        | "html-to-markdown" | "headings" | "paginate" | "permalink" | "collect"
+        | "localize" | "versions" | "version-aliases" | "replace" | "fork"
+        | "liquid" | "layout" | "bundle" | "assets" | "check-code" | "check-markdown"
+        | "links" | "redirects" | "check-links" | "minisearch" | "sitemap"
+        | "wasm" | "write" | "git" | "highlight" | "images" | "image-map"
+        | "pictures" | "social-image" | "hover-typescript" | "hover-csharp" | "hover-go" => true
+        _ => false
+    }
+}
+
+pub fn is_valid_step_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 {
+        return false
+    }
+    let first = name.byte(0)
+    if first < 'a' || first > 'z' {
+        return false
+    }
+    for i in 1..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn read_str_or_list(n: Node, field: str, step: str) -> Vec<str> fails { DouzeError } {
+    match n {
+        .Str(s) => [s.clone()]
+        .List(items) => {
+            let out: Vec<str> = []
+            for it in items {
+                match it {
+                    .Str(s) => out.push(s.clone())
+                    other => out.push(other.to_display_str())
+                }
+            }
+            out
+        }
+        _ => fail err("'$field' of step '$step' must be a string or list of strings")
+    }
+}
+
+/// Load and validate a `douze.yml` workflow document.
+pub fn load_workflow_yaml(text: str, source_file: str) -> LoadedWorkflow fails { DouzeError } {
+    let root = parse_yaml(text)?
+    let site = SiteOptions.default()
+    let md_opts = MarkdownOptions.default()
+    let steps: Vec<StepDefinition> = []
+
+    match root {
+        .Null => {
+            let wf = default_workflow(site)
+            return LoadedWorkflow { site, markdown: md_opts, workflow: wf }
+        }
+        .Obj(entries) => {
+            for e in entries {
+                match e.key {
+                    "site" => parse_site_section(e.value, mut site)?
+                    "vars" => {
+                        // accepted; variables section
+                    }
+                    "markdown" => parse_markdown_section(e.value, mut md_opts)?
+                    "steps" => parse_steps_section(e.value, mut steps)?
+                    other => fail err("$source_file: unknown top-level key '$other'; expected 'site', 'vars', 'markdown' or 'steps'")
+                }
+            }
+        }
+        _ => fail err("$source_file: workflow file must be a YAML mapping")
+    }
+
+    let wf = if steps.is_empty() {
+        default_workflow(site)
+    } else {
+        WorkflowDefinition { steps: move steps, source_file: source_file.clone() }
+    }
+    // Validate DAG
+    let _ = topo_sort_steps(wf)?
+    LoadedWorkflow { site, markdown: md_opts, workflow: wf }
+}
+
+priv fn parse_site_section(val: Node, mut site: SiteOptions) fails { DouzeError } {
+    let .Obj(entries) = val else {
+        fail err("'site' must be a mapping")
+    }
+    for e in entries {
+        match e.key {
+            "content" => {
+                if e.value is .Str(s) { site.content_folder = vpath_dir(s) }
+            }
+            "data" => {
+                if e.value is .Str(s) { site.data_folder = vpath_dir(s) }
+            }
+            "includes" => {
+                if e.value is .Str(s) { site.includes_folder = vpath_dir(s) }
+            }
+            "shortcodes" => {
+                if e.value is .Str(s) { site.shortcodes_folder = vpath_dir(s) }
+            }
+            "output" => {
+                if e.value is .Str(s) { site.output_folder = s.clone() }
+            }
+            "url" => {
+                if e.value is .Str(s) { site.url = s.clone() }
+            }
+            "theme" => {
+                if e.value is .Str(s) { site.theme = s.clone() }
+            }
+            "sitemap" => {
+                if e.value is .Bool(b) { site.sitemap = b }
+            }
+            "liquid-tag" => {
+                if e.value is .Bool(b) { site.liquid_tag = b }
+            }
+            "parallelism" => {
+                if e.value.as_i64() is .Some(n) && n > 0 { site.parallelism = n.to_u64() }
+            }
+            "locales" => {
+                // accepted
+            }
+            other => fail err("unknown key '$other' in 'site'")
+        }
+    }
+}
+
+priv fn parse_markdown_section(val: Node, mut md_opts: MarkdownOptions) fails { DouzeError } {
+    let .Obj(entries) = val else {
+        fail err("'markdown' must be a mapping")
+    }
+    for e in entries {
+        match e.key {
+            "extensions" => {
+                let exts: Vec<str> = []
+                match e.value {
+                    .List(items) => {
+                        for it in items {
+                            if it is .Str(s) { exts.push(to_ascii_lower(s)) }
+                        }
+                    }
+                    .Str(s) => exts.push(to_ascii_lower(s))
+                    _ => fail err("'markdown.extensions' must be a list of strings")
+                }
+                md_opts.extensions = move exts
+            }
+            "aside" => {
+                if e.value is .Obj(ae) {
+                    for k in ae {
+                        match k.key {
+                            "tag" => { if k.value is .Str(s) { md_opts.aside.tag = s.clone() } }
+                            "class" => { if k.value is .Str(s) { md_opts.aside.css_class = s.clone() } }
+                            "kinds" => {
+                                if k.value is .List(ks) {
+                                    let kinds: Vec<str> = []
+                                    for item in ks {
+                                        if item is .Str(s) { kinds.push(to_ascii_lower(s)) }
+                                    }
+                                    md_opts.aside.kinds = move kinds
+                                }
+                            }
+                            "titles" => { md_opts.aside.titles = k.value.clone() }
+                            "icons" | "titles-from" => {}
+                            other => fail err("unknown key '$other' in 'markdown.aside'")
+                        }
+                    }
+                }
+            }
+            "tabs" => {
+                md_opts.tabs.enabled = true
+                match e.value {
+                    .Bool(b) => { md_opts.tabs.enabled = b }
+                    .Obj(te) => {
+                        for k in te {
+                            match k.key {
+                                "output" => { if k.value is .Str(s) { md_opts.tabs.output = s.clone() } }
+                                "url" => { if k.value is .Str(s) { md_opts.tabs.url = s.clone() } }
+                                other => fail err("unknown key '$other' in 'markdown.tabs'")
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "math" => {
+                md_opts.math.enabled = true
+                match e.value {
+                    .Bool(b) => { md_opts.math.enabled = b }
+                    .Obj(me) => {
+                        for k in me {
+                            match k.key {
+                                "output" => { if k.value is .Str(s) { md_opts.math.output = s.clone() } }
+                                "macros" => { md_opts.math.macros = k.value.clone() }
+                                other => fail err("unknown key '$other' in 'markdown.math'")
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "mermaid" => {
+                match e.value {
+                    .Bool(b) => md_opts.mermaid = b
+                    _ => fail err("'mermaid' must be true or false")
+                }
+            }
+            "graphviz" => {
+                match e.value {
+                    .Bool(b) => md_opts.graphviz = b
+                    _ => fail err("'graphviz' must be true or false")
+                }
+            }
+            "charts" => {
+                match e.value {
+                    .Bool(b) => md_opts.charts = b
+                    _ => fail err("'charts' must be true or false")
+                }
+            }
+            "links" => {
+                if e.value is .Str(s) { md_opts.links_mode = s.clone() }
+            }
+            "broken-links" => {
+                if e.value is .Str(s) { md_opts.broken_links = s.clone() }
+            }
+            "code" => {
+                if e.value is .Obj(ce) {
+                    for k in ce {
+                        match k.key {
+                            "class-prefix" => { if k.value is .Str(s) { md_opts.code_class_prefix = s.clone() } }
+                            "passthrough" => {}
+                            other => fail err("unknown key '$other' in 'markdown.code'")
+                        }
+                    }
+                }
+            }
+            "images" => {}
+            other => fail err("unknown key '$other' in 'markdown'; expected 'extensions', 'aside', 'links', 'broken-links', 'code', 'images', 'tabs', 'math', 'mermaid', 'graphviz' or 'charts'")
+        }
+    }
+}
+
+priv fn parse_steps_section(val: Node, mut steps: Vec<StepDefinition>) fails { DouzeError } {
+    let .Obj(entries) = val else {
+        fail err("'steps' must be a mapping")
+    }
+    for e in entries {
+        let name = e.key.clone()
+        if !is_valid_step_name(name) {
+            fail err("invalid step name '$name'")
+        }
+        let .Obj(fields) = e.value else {
+            fail err("step '$name' must be a mapping")
+        }
+        let def = StepDefinition.new(name.clone())
+        for f in fields {
+            match f.key {
+                "inputs" => def.inputs = read_str_or_list(f.value, "inputs", name)?
+                "needs" => def.needs = read_str_or_list(f.value, "needs", name)?
+                "match" => def.match_globs = read_str_or_list(f.value, "match", name)?
+                "uses" => {
+                    let .Str(u) = f.value else { fail err("'uses' of step '$name' must be a string") }
+                    if !is_known_builtin_step(u) {
+                        fail err("unknown built-in step '$u'")
+                    }
+                    def.uses = u.clone()
+                }
+                "run" => {
+                    let .Str(r) = f.value else { fail err("'run' of step '$name' must be a string") }
+                    def.run_cmd = r.clone()
+                }
+                "mode" => {
+                    if f.value is .Str(m) { def.mode = m.clone() }
+                }
+                "group-by" => {
+                    if f.value is .Str(g) { def.group_by = g.clone() }
+                }
+                "with" => {
+                    let .Obj(_) = f.value else { fail err("'with' of step '$name' must be a mapping") }
+                    def.with_opts = f.value.clone()
+                }
+                "outputs" => def.outputs = read_str_or_list(f.value, "outputs", name)?
+                "enabled" => {
+                    if f.value is .Bool(b) { def.enabled = b }
+                }
+                "tool" | "sources" | "incremental" | "version" | "env" | "cwd" | "timeout" | "stderr" | "shell" => {
+                    // Valid workflow schema fields
+                }
+                other => fail err("unknown field '$other' in step '$name'")
+            }
+        }
+        if def.uses.is_empty() && def.run_cmd.is_empty() {
+            fail err("step '$name' must specify 'uses' or 'run'")
+        }
+        if !def.uses.is_empty() && !def.run_cmd.is_empty() {
+            fail err("step '$name' cannot specify both 'uses' and 'run'")
+        }
+        steps.push(move def)
+    }
+}
+
+/// Build the default Douze workflow for a site without `douze.yml` (matches `DefaultWorkflow.cs`).
+pub fn default_workflow(site: SiteOptions) -> WorkflowDefinition {
+    let content = if site.content_folder == "/" { "" } else { site.content_folder[1..site.content_folder.len()].clone() }
+    let data = if site.data_folder == "/" { "" } else { site.data_folder[1..site.data_folder.len()].clone() }
+    let content_root = if content.ends_with("/") { content[0..content.len() - 1].clone() } else { content.clone() }
+
+    let steps: Vec<StepDefinition> = []
+
+    if site.data_folder != "/" {
+        let s = StepDefinition.new("site-data")
+        s.inputs = ["$data**/*.{yml,yaml,json,xml,toml,csv,tsv}"]
+        s.uses = "data"
+        s.with_opts.obj_set("scope", .Str("site"))
+        steps.push(move s)
+    }
+
+    let fd = StepDefinition.new("folder-data")
+    fd.inputs = ["$content**/*.{yml,yaml,json,xml,toml}"]
+    fd.uses = "data"
+    fd.with_opts.obj_set("scope", .Str("folder"))
+    if !content_root.is_empty() {
+        fd.with_opts.obj_set("root", .Str(content_root.clone()))
+    }
+    steps.push(move fd)
+
+    let pages = StepDefinition.new("pages")
+    pages.inputs = ["$content**", "!$content**/*.{yml,yaml,json,xml,toml}"]
+    if site.data_folder != "/" {
+        pages.needs = ["site-data", "folder-data"]
+    } else {
+        pages.needs = ["folder-data"]
+    }
+    pages.uses = "frontmatter"
+    steps.push(move pages)
+
+    let perm = StepDefinition.new("permalink")
+    perm.needs = ["pages"]
+    perm.uses = "permalink"
+    if !content_root.is_empty() {
+        perm.with_opts.obj_set("root", .Str(content_root))
+    }
+    steps.push(move perm)
+
+    let coll = StepDefinition.new("collections")
+    coll.needs = ["permalink"]
+    coll.uses = "collect"
+    steps.push(move coll)
+
+    let pag = StepDefinition.new("paginate")
+    pag.needs = ["permalink", "collections"]
+    pag.uses = "paginate"
+    steps.push(move pag)
+
+    let rend = StepDefinition.new("render")
+    rend.needs = ["paginate"]
+    rend.uses = "liquid"
+    steps.push(move rend)
+
+    let md = StepDefinition.new("markdown")
+    md.needs = ["render"]
+    md.uses = "markdown"
+    steps.push(move md)
+
+    let lay = StepDefinition.new("layout")
+    lay.needs = ["markdown"]
+    lay.uses = "layout"
+    steps.push(move lay)
+
+    let write_needs: Vec<str> = ["layout"]
+    if !site.url.is_empty() && site.sitemap {
+        let sm = StepDefinition.new("sitemap")
+        sm.needs = ["layout"]
+        sm.uses = "sitemap"
+        steps.push(move sm)
+        write_needs.push("sitemap")
+    }
+
+    let wr = StepDefinition.new("write")
+    wr.needs = move write_needs
+    wr.uses = "write"
+    steps.push(move wr)
+
+    WorkflowDefinition { steps: move steps, source_file: "" }
+}
+
+/// Topologically sort steps (Kahn's algorithm preserving definition order) and verify DAG validity.
+pub fn topo_sort_steps(wf: WorkflowDefinition) -> Vec<u64> fails { DouzeError } {
+    let n = wf.steps.len()
+    let name_to_idx: Map<str, u64> = Map.new()
+    for i in 0..n {
+        let name = wf.steps[i].name.clone()
+        if name_to_idx.contains(name) {
+            fail err("duplicate step name '$name'")
+        }
+        name_to_idx.insert(move name, i)
+    }
+
+    let indeg: Vec<u64> = Vec.filled(n, 0u64)
+    let dependents: Vec<Vec<u64>> = []
+    for _ in 0..n {
+        dependents.push([])
+    }
+
+    for i in 0..n {
+        for dep_name in wf.steps[i].needs {
+            let .Some(dep_idx) = name_to_idx.lookup(dep_name) else {
+                fail err("step '${wf.steps[i].name}' needs unknown step '$dep_name'")
+            }
+            if dep_idx == i {
+                fail err("step '${wf.steps[i].name}' cannot depend on itself")
+            }
+            dependents[dep_idx].push(i)
+            indeg[i] = indeg[i] + 1
+        }
+    }
+
+    let order: Vec<u64> = []
+    let visited: Vec<bool> = Vec.filled(n, false)
+    while order.len() < n {
+        let picked: Option<u64> = .None
+        for i in 0..n {
+            if !visited[i] && indeg[i] == 0 {
+                picked = .Some(i)
+                break
+            }
+        }
+        let .Some(u) = picked else {
+            fail err("workflow contains a dependency cycle")
+        }
+        visited[u] = true
+        order.push(u)
+        for v in dependents[u] {
+            indeg[v] = indeg[v] - 1
+        }
+    }
+    order
+}
+
+/// Format workflow as compact YAML matching `douze --print-workflow`.
+pub fn workflow_to_yaml(wf: WorkflowDefinition) -> str {
+    if wf.steps.is_empty() {
+        return "steps: {}\n"
+    }
+    let out = std.bytes.Bytes.with_capacity(512)
+    out.push_str("steps:\n")
+    for s in wf.steps {
+        out.push_str("  ${s.name}: { ")
+        let first = true
+        if !s.inputs.is_empty() {
+            out.push_str("inputs: ")
+            push_yaml_str_list(s.inputs, mut out)
+            first = false
+        }
+        if !s.needs.is_empty() {
+            if !first { out.push_str(", ") }
+            out.push_str("needs: ")
+            push_yaml_str_list(s.needs, mut out)
+            first = false
+        }
+        if !s.match_globs.is_empty() {
+            if !first { out.push_str(", ") }
+            out.push_str("match: ")
+            push_yaml_str_list(s.match_globs, mut out)
+            first = false
+        }
+        if !s.uses.is_empty() {
+            if !first { out.push_str(", ") }
+            out.push_str("uses: ${s.uses}")
+            first = false
+        }
+        if !s.run_cmd.is_empty() {
+            if !first { out.push_str(", ") }
+            out.push_str("run: ")
+            write_json_str(s.run_cmd, mut out)
+            first = false
+        }
+        if s.with_opts.obj_len() > 0 {
+            if !first { out.push_str(", ") }
+            out.push_str("with: ")
+            write_node_json(s.with_opts, mut out)
+        }
+        out.push_str(" }\n")
+    }
+    out.to_str() ?? ""
+}
+
+priv fn push_yaml_str_list(xs: Vec<str>, mut out: std.bytes.Bytes) {
+    if xs.len() == 1 {
+        write_json_str(xs[0], mut out)
+    } else {
+        out.push_byte('[')
+        for i in 0..xs.len() {
+            if i > 0 { out.push_str(", ") }
+            write_json_str(xs[i], mut out)
+        }
+        out.push_byte(']')
+    }
+}
+
+test "load docs douze.yml workflow" {
+    let sample_yml = "site:\n  url: https://example.com\nsteps:\n  a:\n    inputs: \"_data/**\"\n    uses: data\n    with:\n      scope: site\n  b:\n    needs: a\n    uses: write\n"
+    let loaded = load_workflow_yaml(sample_yml, "douze.yml")?
+    assert loaded.site.url == "https://example.com"
+    assert loaded.workflow.steps.len() == 2
+    let order = topo_sort_steps(loaded.workflow)?
+    assert order == [0u64, 1u64]
+}

@@ -1,0 +1,233 @@
+namespace douze
+
+priv fn test_ctx() -> BuildContext {
+    BuildContext {
+        source_dir: ".",
+        output_dir: "_site",
+        site: SiteOptions.default(),
+        markdown: MarkdownOptions.default(),
+        build_date: DateTimeOffset.from_unix(0i64, 0i32),
+        drafts: false,
+        quiet: true,
+        verbose: false,
+        parallelism: 0u64,
+        disk_files: [],
+        includes: Map.new(),
+        parsed_includes: [],
+        parsed_include_idx: Map.new(),
+        source_texts: Map.new(),
+        collection_indices: [],
+        collection_index_ids: Map.new(),
+        redirect_froms: [],
+        redirect_prefixes: [],
+    }
+}
+
+test "markdown extensions: asides, alerts, tabs, math, diagrams, charts, tables, footnotes" {
+    let opts = MarkdownOptions.default()
+    opts.mermaid = true
+    opts.graphviz = true
+    opts.charts = true
+    opts.math.enabled = true
+    opts.math.output = "assets/math"
+    opts.tabs.output = "assets/tabs"
+
+    let md_src = [
+        ":::note[Heads up]",
+        "Important **info**.",
+        ":::",
+        "",
+        "> [!WARNING]",
+        "> Be careful.",
+        "",
+        "::::tabs[OS]",
+        ":::tab[Linux]",
+        "Use `apt`.",
+        ":::",
+        ":::tab[macOS]",
+        "Use `brew`.",
+        ":::",
+        "::::",
+        "",
+        "Inline math $$E = mc^2$$ and footnote[^1].",
+        "",
+        "$$$$",
+        "\\frac{1}{2}",
+        "$$$$",
+        "",
+        "```math",
+        "a^2 + b^2 = c^2",
+        "```",
+        "",
+        "```mermaid title=\"Flow\"",
+        "flowchart LR",
+        "  A[Start] --> B[End]",
+        "```",
+        "",
+        "```dot title=\"Graph\"",
+        "digraph G { A -> B; }",
+        "```",
+        "",
+        "```chart title=\"Bench\"",
+        "type: bar",
+        "labels: [A, B]",
+        "series:",
+        "  - name: ms",
+        "    values: [10, 20]",
+        "```",
+        "",
+        "| Name | Count |",
+        "|---|---:|",
+        "| x | 42 |",
+        "",
+        "[^1]: Footnote text.",
+    ]
+    let joined = std.bytes.Bytes.new()
+    for line in md_src {
+        joined.push_str(line)
+        joined.push_byte('\n')
+    }
+    let res = render_douze_markdown(joined.to_str() ?? "", "/_content/test.md", ScopeSet.empty(), opts)
+    assert res.has_tabs
+    assert res.has_math
+    assert res.html.contains("class=\"aside aside--note\"")
+    assert res.html.contains("</div>\n</aside>")
+    assert res.html.contains("class=\"aside aside--caution\"")
+    assert res.html.contains("class=\"douze-tabs\" data-group=\"OS\"")
+    assert res.html.contains("<math>")
+    assert res.html.contains("<div class=\"math\"><math display=\"block\">")
+    assert res.html.contains("<figure class=\"diagram\">")
+    assert res.html.contains("<figcaption>Flow</figcaption>")
+    assert res.html.contains("<figcaption>Graph</figcaption>")
+    assert res.html.contains("<figure class=\"chart\">")
+    assert res.html.contains("<th style=\"text-align: right;\">Count</th>")
+    assert res.html.contains("class=\"footnote-ref\"")
+    assert res.html.contains("id=\"fn:1\"")
+}
+
+priv fn test_step(name: str, uses: str, move with_opts: Node) -> StepDefinition {
+    let d = StepDefinition.new(name)
+    d.uses = uses.clone()
+    d.with_opts = move with_opts
+    d
+}
+
+test "headings step deduplicates ids and builds toc tree" {
+    provide { std.tasks.PoolTasks } {
+        let def = test_step("headings", "headings", parse_yaml("anchors: true\nlevels: [2, 3]")?)
+        let html = "<h1>Top</h1><h2>Intro</h2><h3>Details</h3><h2>Intro</h2>"
+        let f = VirtualFile.from_text("/guide/index.html", "/_content/guide.md", html, Metadata.new("/guide/"), .None)
+        let res = run_headings_step(def, [move f])?
+        assert res.files.len() == 1u64
+        let out = res.files[0].text
+        assert out.contains("<h2 id=\"intro\">Intro<a class=\"heading-anchor\" href=\"#intro\">")
+        assert out.contains("<h3 id=\"details\">Details")
+        assert out.contains("<h2 id=\"intro-1\">Intro")
+        let toc = res.files[0].metadata.get_own("toc")
+        assert toc is .Some(.List(_))
+    }
+}
+
+test "highlight step produces code figures, preserves custom pre, and generates code.css" {
+    provide { std.tasks.PoolTasks } {
+        let def = test_step("highlight", "highlight", parse_yaml("stylesheet: assets/code.css")?)
+        let html = "<pre class=\"terminal__body\"><code>keep me</code></pre>\n<pre><code class=\"language-yaml\" data-meta=\"title=&quot;douze.yml&quot;\">site:\n  url: https://example.com\n</code></pre>"
+        let f = VirtualFile.from_text("/index.html", "", html, Metadata.new("/"), .None)
+        let res = run_highlight_step(def, [move f])?
+        assert res.files.len() == 2u64
+        let page = res.files[0].text
+        assert page.contains("<pre class=\"terminal__body\"><code>keep me</code></pre>")
+        assert page.contains("<figure class=\"code code-code has-title\" data-language=\"yaml\">")
+        assert page.contains("<figcaption class=\"code-title\">douze.yml</figcaption>")
+        assert page.contains("<span class=\"indent\">  </span>")
+        assert page.contains("data-code=\"site:&#xA;  url: https://example.com\"")
+        let css = res.files[1].text
+        assert css.contains(".twoslash-hover")
+        assert css.contains("--code-background")
+    }
+}
+
+test "check-code accepts multi-doc yaml and rejects broken json" {
+    provide { std.tasks.PoolTasks } {
+        let def = test_step("check-code", "check-code", Node.empty_obj())
+        let ok_html = "<pre><code class=\"language-yaml\">---\na: 1\n---\nb: 2\n</code></pre><pre><code class=\"language-json\" data-meta=\"nocheck\">{bad</code></pre>"
+        let f_ok = VirtualFile.from_text("/ok.html", "", ok_html, Metadata.new("/"), .None)
+        let _ = check_code_validate_files(def.clone(), [move f_ok])?
+
+        let bad_html = "<pre><code class=\"language-json\">{bad</code></pre>"
+        let f_bad = VirtualFile.from_text("/bad.html", "", bad_html, Metadata.new("/"), .None)
+        let res: Option<Vec<str>> = try { check_code_validate_files(def, [move f_bad])? }
+        assert res is .None
+    }
+}
+
+test "links and check-links validate internal links and fragments" {
+    provide { std.tasks.PoolTasks } {
+        let f1_meta = Metadata.new("/a/")
+        f1_meta.own.obj_set("url", .Str("/a/"))
+        let f1 = VirtualFile.from_text("/a/index.html", "", "<a href=\"/b/#sec\">B</a>", move f1_meta, .None)
+
+        let f2_meta = Metadata.new("/b/")
+        f2_meta.own.obj_set("url", .Str("/b/"))
+        let f2 = VirtualFile.from_text("/b/index.html", "", "<h2 id=\"sec\">Section</h2>", move f2_meta, .None)
+
+        let links_def = test_step("links", "links", Node.empty_obj())
+        let ctx = test_ctx()
+        let links_res = run_links_step(links_def, [move f1, move f2], ctx)?
+        let check_def = test_step("check-links", "check-links", Node.empty_obj())
+        let _ = run_check_links_step(check_def.clone(), links_res.files, ctx)?
+
+        // Broken link must fail
+        let f3_meta = Metadata.new("/c/")
+        f3_meta.own.obj_set("url", .Str("/c/"))
+        let f3 = VirtualFile.from_text("/c/index.html", "", "<a href=\"/missing/\">Oops</a>", move f3_meta, .None)
+        let bad_links = run_links_step(test_step("links", "links", Node.empty_obj()), [move f3], ctx)?
+        let bad_res: Option<StepResult> = try { run_check_links_step(check_def, bad_links.files, ctx)? }
+        assert bad_res is .None
+    }
+}
+
+test "sidebar nav_active marks only first occurrence of duplicate link" {
+    let sb = parse_yaml("- label: First\n  items:\n    - /a/\n- label: Second\n  items:\n    - { label: Duplicate A, link: /a/ }\n")?
+    let res = nav_active_filter(sb, "/a/", .None)
+    let json_s = res.to_json()
+    assert json_s.contains("\"open\":true")
+    let first_active: Option<u64> = try { json_s.find("\"active\":true")? }
+    assert first_active is .Some(_)
+    if first_active is .Some(pos) {
+        let second_active: Option<u64> = try { json_s.find_from("\"active\":true", pos + 10)? }
+        assert second_active is .None
+    }
+}
+
+test "feeds write valid rss, atom, and json feed" {
+    let dt = parse_datetime("2026-12-27T12:00:00Z") ?? DateTimeOffset.from_unix(0i64, 0i32)
+    let feed = Feed {
+        title: "Test Site",
+        description: "Desc",
+        url: "https://example.com/",
+        feed_url: "https://example.com/feed.xml",
+        language: "en",
+        authors: [FeedAuthor { name: "Ada", url: "" }],
+        entries: [
+            FeedEntry {
+                id: "https://example.com/p1/",
+                url: "https://example.com/p1/",
+                title: "Post 1",
+                date: dt,
+                updated: dt,
+                summary: "<p>Hello</p>",
+                content: "",
+                authors: [],
+                categories: ["News"],
+            },
+        ],
+    }
+    let rss = write_rss(feed)
+    assert rss.contains("<rss version=\"2.0\"")
+    assert rss.contains("<title>Post 1</title>")
+    let atom = write_atom(feed)
+    assert atom.contains("<feed xmlns=\"http://www.w3.org/2005/Atom\"")
+    let jf = write_json_feed(feed)
+    assert jf.contains("https://jsonfeed.org/version/1.1")
+}

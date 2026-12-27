@@ -1,0 +1,134 @@
+namespace douze
+
+pub fn parse_cli_args(args: Vec<str>) -> BuildOptions fails { DouzeError } {
+    let opts = BuildOptions.default()
+    let drafts_set = false
+    let i: u64 = 0
+    if !args.is_empty() && !args[0].starts_with("-") {
+        let cmd = args[0]
+        if cmd == "build" || cmd == "serve" || cmd == "help" || cmd == "version" {
+            opts.command = cmd.clone()
+            i = 1
+        }
+    }
+    while i < args.len() {
+        let a = args[i]
+        match a {
+            "-h" | "--help" => { opts.command = "help"; return opts }
+            "--version" => { opts.command = "version"; return opts }
+            "--serve" => { opts.command = "serve" }
+            "-s" | "--source" => {
+                i = i + 1
+                if i >= args.len() { fail err("option '$a' requires a directory") }
+                opts.source_dir = args[i].clone()
+            }
+            "-o" | "--output" => {
+                i = i + 1
+                if i >= args.len() { fail err("option '$a' requires a directory") }
+                opts.output_dir = args[i].clone()
+            }
+            "-w" | "--workflow" => {
+                i = i + 1
+                if i >= args.len() { fail err("option '$a' requires a file path") }
+                opts.workflow_file = args[i].clone()
+            }
+            "--date" => {
+                i = i + 1
+                if i >= args.len() { fail err("option '--date' requires a date") }
+                let .Some(dt) = parse_datetime(args[i]) else {
+                    fail err("invalid --date '${args[i]}'")
+                }
+                opts.date = .Some(dt)
+            }
+            "--port" => {
+                i = i + 1
+                if i >= args.len() { fail err("option '--port' requires a port number") }
+                let p_opt: Option<i64> = try { std.num.parse_i64(args[i])? }
+                let .Some(p) = p_opt else { fail err("invalid --port '${args[i]}'") }
+                if p < 1i64 || p > 65535i64 { fail err("--port must be between 1 and 65535") }
+                opts.port = p.to_u16()
+            }
+            "--host" => {
+                i = i + 1
+                if i >= args.len() { fail err("option '--host' requires a host name or address") }
+                opts.host = args[i].clone()
+            }
+            "--drafts" => { opts.drafts = true; drafts_set = true }
+            "--no-drafts" => { opts.drafts = false; drafts_set = true }
+            "--print-workflow" => opts.print_workflow = true
+            "-q" | "--quiet" => opts.quiet = true
+            "-v" | "--verbose" => opts.verbose = true
+            "--plain" => opts.plain = true
+            "--no-cache" => opts.no_cache = true
+            "-p" | "--parallelism" => {
+                i = i + 1
+                if i >= args.len() { fail err("option '$a' requires a worker count") }
+                let p_opt: Option<i64> = try { std.num.parse_i64(args[i])? }
+                let .Some(p) = p_opt else { fail err("invalid $a '${args[i]}'") }
+                if p < 1i64 { fail err("$a must be at least 1") }
+                opts.parallelism = p.to_u64()
+            }
+            "--cache-dir" | "--var" | "--env" | "--trace" | "--timeline" => {
+                // Skip value argument
+                i = i + 1
+            }
+            other => {
+                if other.starts_with("-") {
+                    fail err("unknown option '$other'")
+                }
+                opts.source_dir = other.clone()
+            }
+        }
+        i = i + 1
+    }
+    if opts.command == "serve" && !drafts_set {
+        opts.drafts = true
+    }
+    opts
+}
+
+priv fn help_text() -> str {
+    "Usage:\n  douze [build] [options]        build once (default command)\n  douze serve [options]          build and serve output folder over HTTP\n\nOptions:\n  -s, --source <dir>             source folder (default: .)\n  -o, --output <dir>             output folder (default: _site)\n  -w, --workflow <file>          workflow file (default: <source>/douze.yml)\n  -p, --parallelism <n>          max parallel worker threads (default: CPU count)\n      --date <date>              build date (default: now)\n      --drafts                   include drafts and future-dated pages (default for serve)\n      --no-drafts                leave drafts out of serve\n      --port <n>                 dev server port (serve, default 8080)\n      --host <name>              host name or address, * for all (serve, default localhost)\n      --print-workflow           print effective workflow as YAML and exit\n      --no-cache                 ignore disk cache\n      --plain                    plain output\n  -q, --quiet                    errors only\n  -v, --verbose                  verbose output\n  -h, --help                     show this help\n      --version                  show version\n"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let code: u8 = try {
+            let opts = parse_cli_args(args)?
+            if opts.command == "help" {
+                let _ = try { std.sys.Stdio.write_out(help_text())? }
+                0u8
+            } else if opts.command == "version" {
+                let _ = try { std.sys.Stdio.write_out("douze-blood 0.1.0\n")? }
+                0u8
+            } else if opts.command == "serve" {
+                let summary = run_build(opts.clone())?
+                run_serve(summary.output_dir, opts.host, opts.port)?
+                0u8
+            } else {
+                let _ = run_build(opts)?
+                0u8
+            }
+        } catch {
+            DouzeError { msg } => {
+                std.sys.Stdio.eprintln("error: $msg")
+                1u8
+            }
+        }
+        code
+    }
+}
+
+test "cli parsing" {
+    let opts = parse_cli_args(["build", "-s", "Sample", "-o", "/tmp/out", "--date", "2026-12-27", "--no-cache"])?
+    assert opts.source_dir == "Sample"
+    assert opts.output_dir == "/tmp/out"
+    assert opts.date is .Some(_)
+    assert opts.no_cache
+    let sopts = parse_cli_args(["serve", "-s", "docs", "--port", "8082", "--host", "*"])?
+    assert sopts.command == "serve"
+    assert sopts.port == 8082u16
+    assert sopts.host == "*"
+    assert sopts.drafts
+}
