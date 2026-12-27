@@ -1,6 +1,8 @@
 # bouze
 
-A pure-[Blood](https://blood-lang.org) rewrite of [Douze](https://github.com/sebastienros/douze) (static site generator) using the same `douze.yml` workflow format and matching Douze's output.
+A pure-[Blood](https://github.com/anomalyco/blood) rewrite of [Douze](https://github.com/sebastienros/douze) (static site generator) using the same `douze.yml` workflow format and matching Douze's output.
+
+**Documentation:** [sebastienros.github.io/bouze](https://sebastienros.github.io/bouze/) (built with `bouze` itself from [`docs/`](docs/)).
 
 Zero C/FFI dependencies — built entirely on Blood's standard library (`std.tasks.PoolTasks`, `std.sys.Fs`, `std.sys.Net`) and first-party pure-Blood packages (`yaml`, `md`, `toml`, `csv`, `xml`, `html`, `syntax`, `mermaid`, `math.tex`).
 

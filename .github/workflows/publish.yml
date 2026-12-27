@@ -1,0 +1,99 @@
+name: Publish
+
+# A v* tag builds native release archives per platform and attaches them to the tag's GitHub Release.
+# Running the workflow by hand is a dry run: it builds and tests the same archives and uploads them as artifacts.
+
+permissions:
+  contents: read
+
+on:
+  push:
+    tags:
+      - v*
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version of the dry run archives
+        type: string
+        default: 0.0.0-dryrun
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    if: github.repository == 'sebastienros/bouze'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+    - id: version
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+      run: |
+        if [ "$GITHUB_EVENT_NAME" = push ]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION="$INPUT_VERSION"; fi
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: version
+    strategy:
+      matrix:
+        include:
+        - { os: ubuntu-latest, rid: linux-x64 }
+        - { os: ubuntu-24.04-arm, rid: linux-arm64 }
+        - { os: macos-latest, rid: osx-arm64 }
+    runs-on: ${{ matrix.os }}
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install Blood
+      shell: bash
+      run: bash scripts/setup-blood.sh
+
+    - name: Check and test
+      shell: bash
+      run: |
+        blood check
+        blood test
+
+    - name: Build and archive bouze (${{ matrix.rid }})
+      shell: bash
+      env:
+        VERSION: ${{ needs.version.outputs.version }}
+        RID: ${{ matrix.rid }}
+      run: |
+        blood build -o ./bouze
+        mkdir -p dist
+        tar -czf "dist/bouze-${VERSION}-${RID}.tar.gz" bouze README.md
+        ls -lh dist/
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: release-${{ matrix.rid }}
+        path: dist/bouze-*.tar.gz
+        retention-days: 7
+
+  release:
+    if: github.event_name == 'push'
+    needs: [version, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        pattern: release-*
+        path: release
+        merge-multiple: true
+
+    - name: Generate SHA256SUMS.txt
+      working-directory: release
+      run: sha256sum bouze-*.tar.gz > SHA256SUMS.txt
+
+    - name: Attach assets to GitHub Release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh release upload "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --clobber

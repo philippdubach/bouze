@@ -20,6 +20,11 @@ priv fn tokenize_liquid(src: str) -> Vec<RawToken> fails { DouzeError } {
     while i < src.len() {
         if i + 1 < src.len() && src.byte(i) == '{' {
             let next = src.byte(i + 1)
+            if (in_raw || in_comment) && next != '%' {
+                col = col + 1
+                i = i + 1
+                continue
+            }
             if next == '{' || next == '%' {
                 let open_line = line
                 let open_col = col
@@ -46,6 +51,11 @@ priv fn tokenize_liquid(src: str) -> Vec<RawToken> fails { DouzeError } {
                     k = k + 1
                 }
                 let .Some(close_pos) = found_end else {
+                    if in_raw || in_comment {
+                        col = col + 1
+                        i = i + 1
+                        continue
+                    }
                     fail err("line $open_line, col $open_col: unclosed Liquid delimiter")
                 }
                 let body_end = close_pos
@@ -73,8 +83,8 @@ priv fn tokenize_liquid(src: str) -> Vec<RawToken> fails { DouzeError } {
                         }
                         continue
                     } else {
-                        advance_line_col(src, i, after, mut line, mut col)
-                        i = after
+                        col = col + 1
+                        i = i + 1
                         continue
                     }
                 }
@@ -91,8 +101,8 @@ priv fn tokenize_liquid(src: str) -> Vec<RawToken> fails { DouzeError } {
                         }
                         continue
                     } else {
-                        advance_line_col(src, i, after, mut line, mut col)
-                        i = after
+                        col = col + 1
+                        i = i + 1
                         continue
                     }
                 }
@@ -864,4 +874,6 @@ test "liquid parser basic" {
     assert t2.stmts.len() == 1
     let t3 = parse_liquid("{% if nav_item.href == nav_clean_url %}a{% elsif nav_item.open and url != \"/x\" %}b{% endif %}")?
     assert t3.stmts.len() == 1
+    let t4 = parse_liquid("{% raw %}{{{% endraw %} and {% raw %}{%{% endraw %}")?
+    assert t4.stmts.len() == 3
 }

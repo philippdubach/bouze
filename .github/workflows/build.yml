@@ -1,0 +1,63 @@
+name: Build
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+    - 'docs/**'
+    - 'README.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.repository == 'sebastienros/bouze'
+    strategy:
+      matrix:
+        include:
+        - { os: ubuntu-latest, rid: linux-x64 }
+        - { os: macos-latest, rid: osx-arm64 }
+    runs-on: ${{ matrix.os }}
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Install Blood
+      shell: bash
+      run: bash scripts/setup-blood.sh
+
+    - uses: actions/cache@v6
+      with:
+        path: ~/.cache/blood
+        key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.lock') }}
+        restore-keys: |
+          blood-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Check and test
+      shell: bash
+      run: |
+        blood check
+        blood test
+
+    - name: Build release binary
+      shell: bash
+      run: |
+        blood build -o ./bouze
+        ls -lh ./bouze
+
+    - name: Smoke test docs build
+      shell: bash
+      run: ./bouze -s docs --no-cache --plain
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: bouze-${{ matrix.rid }}
+        path: bouze
+        retention-days: 7
