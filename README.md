@@ -1,5 +1,11 @@
 # bouze
 
+[![Build](https://github.com/sebastienros/bouze/actions/workflows/build.yml/badge.svg)](https://github.com/sebastienros/bouze/actions/workflows/build.yml)
+[![Release](https://img.shields.io/github/v/release/sebastienros/bouze)](https://github.com/sebastienros/bouze/releases/latest)
+[![Docs](https://github.com/sebastienros/bouze/actions/workflows/docs.yml/badge.svg)](https://sebastienros.github.io/bouze/)
+[![HOL Blood scan](https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fblood%2Fawesome-bouze)](https://hol.org/registry/blood-lang/awesome-bouze/trust)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A pure-[Blood](https://github.com/anomalyco/blood) rewrite of [Douze](https://github.com/sebastienros/douze) (static site generator) using the same `douze.yml` workflow format and matching Douze's output.
 
 **Documentation:** [sebastienros.github.io/bouze](https://sebastienros.github.io/bouze/) (built with `bouze` itself from [`docs/`](docs/)).
