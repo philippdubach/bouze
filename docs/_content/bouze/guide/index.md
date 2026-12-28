@@ -5,12 +5,12 @@ description: What Bouze is, how its workflow engine works, and what ships inside
 
 Bouze is a workflow-driven static site generator written in pure [Blood](https://github.com/anomalyco/blood).
 
-It compiles to a single **4.5 MiB** stripped native executable with zero C, FFI, Node.js, or runtime dependencies — turning Markdown, Liquid templates, and YAML/JSON/TOML/CSV/XML data into static sites across every CPU core.
+It compiles to a single **8.1 MiB** stripped native executable (including bundled TextMate grammars and themes) with zero C, FFI, Node.js, or runtime dependencies — turning Markdown, Liquid templates, and YAML/JSON/TOML/CSV/XML data into static sites across every CPU core.
 
 ## Why Bouze
 
 - **Explicit workflow DAGs.** Every build is a directed acyclic graph of composable steps (`data`, `frontmatter`, `git`, `permalink`, `collect`, `paginate`, `liquid`, `markdown`, `headings`, `highlight`, `layout`, `links`, `redirects`, `minisearch`, `sitemap`, `write`, and validation steps). A site without `bouze.yml` runs the inferred default workflow automatically.
-- **Tiny standalone binary.** Compiling with Blood produces a single native executable with zero external runtime dependencies — 13× smaller than Hugo and 19× smaller than C# Native AOT.
+- **Tiny standalone binary.** Compiling with Blood produces a single native executable with zero external runtime dependencies — 7× smaller than Hugo and 11× smaller than C# Native AOT.
 - **Parallel on every core.** Bouze schedules disk reads, front matter parsing, permalinks, Liquid rendering, Markdown conversion, heading extraction, TextMate syntax highlighting, layout wrapping, link scanning, search indexing, and file writes across Blood's `std.tasks.PoolTasks` work-stealing thread pool.
 - **Batteries included.** TextMate syntax highlighting (`tm-grammars`, `tm-themes`, and Blood's `source.blood`), Mermaid and Graphviz diagrams, declarative YAML charts, LaTeX-to-MathML, synced tabs, alerts and custom asides, MiniSearch full-text search, redirects, sitemaps, Git history metadata, and link/code validation are all built into the single binary.
 

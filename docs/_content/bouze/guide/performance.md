@@ -20,7 +20,7 @@ By default (`-p 0`), Bouze queries `std.tasks.Tasks.width()` from Blood's runtim
 ./bouze -s docs -p 1
 ```
 
-Small batches automatically run sequentially without spawning pool tasks (controlled by per-step `min_per_worker` thresholds in `parallel.blood`), so small sites like this documentation site build in ~50 ms with zero thread-scheduling overhead.
+Small batches automatically run sequentially without spawning pool tasks (controlled by per-step `min_per_worker` thresholds in `parallel.blood`), so small sites like this documentation site build in ~100 ms (including full TextMate highlighting, link checking, and MiniSearch indexing) with zero thread-scheduling overhead.
 
 ## Which steps run in parallel
 
@@ -29,10 +29,10 @@ Small batches automatically run sequentially without spawning pool tasks (contro
 | Disk reads (`inputs`) | `run_workers` slices matched disk files across workers and captures `.md` sources in the same pass. |
 | `frontmatter` | `par_for_chunks_mut` parses YAML/TOML headers and checks required keys in parallel. |
 | `permalink` | `par_for_chunks_mut` computes URLs, dates, and draft filtering, then compacts dropped files. |
-| `liquid` | `par_for_chunks_mut` evaluates page templates in parallel against shared read-only scopes. |
+| `liquid` | `par_for_chunks_mut` evaluates page templates in parallel against shared read-only scopes (with lazy parallel excerpt precomputation when templates use `excerpt`). |
 | `check-markdown`, `check-code` | `run_workers` validates fences and YAML/JSON/TOML snippets across chunks. |
 | `markdown` | `par_for_chunks_mut` converts Markdown, diagrams, charts, and MathML in parallel. |
-| `headings`, `highlight` | `par_for_chunks_mut` assigns heading IDs / TOCs and tokenizes code blocks in parallel. |
+| `headings`, `highlight` | `par_for_chunks_mut` assigns heading IDs / TOCs and tokenizes code blocks in parallel using a pooled per-worker `TmWorker` cache. |
 | `layout` | Pre-resolves unique layout chains once, then wraps all HTML pages in parallel with `par_for_chunks_mut`. |
 | `links` | `par_for_chunks_mut` scans internal links, anchors, and base-path rewrites in parallel. |
 | `minisearch` | `run_workers` extracts page sections per worker, then writes one deterministic `index.json`. |
@@ -42,12 +42,13 @@ All parallel steps preserve input order and report the lowest-index error first 
 
 ## Key algorithmic optimizations
 
-Several architectural choices account for most of Bouze's speed on 4,000–16,000 page sites:
+Several architectural choices account for most of Bouze's speed on 2,000–16,000 page sites:
 
-1. **Consumer-counted buffer ownership (`steps/engine.blood`).** Before running steps, the engine counts how many downstream steps depend on each step. When the last consumer finishes, Bouze moves `Vec<VirtualFile>` via `std.mem.take` and clears upstream buffers immediately instead of holding every intermediate stage in memory.
+1. **Consumer-counted buffer and scope ownership (`steps/engine.blood`).** Before running steps, the engine counts how many downstream steps depend on each step. When the last consumer finishes, Bouze moves `Vec<VirtualFile>` via `std.mem.take`, transfers `step_scopes` via `merge_over_move`, and releases upstream buffers immediately instead of cloning or holding every intermediate stage in memory.
 2. **Zero-copy read-only steps.** Steps like `collect`, `minisearch`, `redirects`, `sitemap`, and `check-links` borrow a single upstream `Vec<VirtualFile>` directly instead of cloning thousands of files.
-3. **$O(N)$ `collect` and $O(1)$ `previous_item` / `next_item`.** `collect` builds a single hash-indexed collection table rather than scanning linearly, and precomputes `collection_indices` once on `BuildContext` so adjacent-post lookups never scan or clone the collection map.
-4. **Pre-parsed includes and layout chains.** `_includes/` files are parsed into ASTs once at build startup (`parsed_includes`) and borrowed across all workers by integer index.
-5. **Fast-path scanning and zero-alloc hot loops.** `liquid`, `markdown`, `headings`, `highlight`, and `links` skip preprocessing entirely when a file lacks delimiters (`{% raw %}{{{% endraw %}`, `{% raw %}{%{% endraw %}`, fences, `$`, `<h`, `<pre`, `href=`/`src=`), and `forloop` reuses a single mutable struct across loop iterations.
+3. **Zero-copy Liquid evaluation (`pkg/liquid`, `scope.blood`, `liquid/eval.blood`).** `for` loops, `render` calls, and dotted variable paths borrow collections directly from `ScopeSet` (`BorrowSource.Resolver` and `BorrowSource.LocalFrame`) rather than cloning entire arrays or `collections` trees into `liquid.Value`. Pre-parsed `_includes/` ASTs are shared across all workers via a single `TemplateOptions` instance with zero AST cloning.
+4. **Prebuilt indexes for collections, navigation, related posts, and excerpts.** After `collect`, Bouze precomputes `collection_indices` ($O(1)$ `previous_item` / `next_item`), `collection_url_titles` ($O(1)$ title lookup for `nav_*` filters without cloning `collections.urls`), and `RelatedIndex` (an inverted tag-to-page-ID index backing `related` with zero `collections` serialization). When any page or layout uses the `excerpt` filter, `ensure_excerpt_cache` computes each post's HTML excerpt once in parallel and reuses it across index pages, tag archives, and feeds.
+5. **High-throughput pure-Blood TextMate engine (`highlighting/`).** Grammars are compiled once per OS worker thread via a `Mutex<Vec<TmWorker>>` pool. At compile time, `strip_unused_captures` converts unreferenced capture groups to non-capturing `(?:...)` so regexes without captures run `find_at_scratch` instead of full capture allocation. Each regex gets its own minimal `PcreScratch` buffer, a generation-stamped cross-frame match cache avoids re-running unmatched rules across rule pushes/pops on the same line, and CSS style strings are deduplicated into compact `u32` IDs with zero-allocation slice lookup.
+6. **Fast-path scanning and zero-alloc hot loops.** `liquid`, `markdown`, `headings`, `highlight`, and `links` skip preprocessing entirely when a file lacks delimiters (`{% raw %}{{{% endraw %}`, `{% raw %}{%{% endraw %}`, fences, `$`, `<h`, `<pre`, `href=`/`src=`), and `forloop` reuses a single mutable struct across loop iterations.
 
 See [Benchmarks](benchmarks.md) for measured wall times, CPU scaling, and memory usage across 250 to 16,000 pages.

@@ -70,7 +70,9 @@ Added by Bouze on top of the standard library (`liquid/filters.blood`):
 | [`reading_time`](#reading_time) | Content | Estimates reading time in minutes (200 words/min, minimum 1). |
 | [`previous_item`, `next_item`](#previous_item-and-next_item) | Collections | Adjacent item in a collection (O(1) indexed lookup). |
 | [`group_by`](#group_by) | Taxonomies | Groups collection items by key or date format. |
-| [`term`](#term) | Taxonomies | Resolves a term object `{ name, slug, label, ... }` from `taxonomies`. |
+| [`term`](#term) | Taxonomies | Resolves a single term object `{ name, slug, label, ... }` from `taxonomies`. |
+| [`terms`](#terms) | Taxonomies | Resolves a list of term names into `{ name, slug, label, ... }` objects. |
+| [`related`](#related) | Collections | Finds pages sharing the most tags with the current page via a prebuilt inverted index. |
 | [`feed`](#feed) | Feeds | Generates an RSS 2.0, Atom 1.0, or JSON Feed 1.1 document. |
 | [`nav_active`](#nav_active) | Navigation | Marks the active page and open ancestor sections in a sidebar. |
 | [`nav_prev_next`](#nav_prev_next) | Navigation | Returns `{ prev, next }` neighbor links in sidebar order. |
@@ -171,6 +173,8 @@ For a collection item, returns HTML from the first available source:
 2. The Markdown body before `<!-- more -->` (or `<!--more-->`), rendered to HTML.
 3. The first `<p>...</p>` paragraph of the rendered Markdown body.
 
+When any template or layout uses `excerpt`, Bouze precomputes excerpts once in parallel and caches them by source path so index pages, tag archives, and feeds never re-render the same Markdown body.
+
 ### `reading_time`
 
 ```liquid
@@ -228,6 +232,30 @@ Each returned group object contains:
 
 Looks up a single term in `taxonomies.<key>.<name>` (default key `"tags"`) from `_data/taxonomies.yml` and returns `{ name, slug, label, ... }`, merging any extra fields defined on the taxonomy entry.
 
+### `terms`
+
+```liquid
+{% assign page_tags = tags | terms: "tags" %}
+{% for topic in page_tags %}
+  <a href="/tags/{{ topic.slug }}/">{{ topic.label }}</a>
+{% endfor %}
+```
+
+Converts a list of term names (or a single scalar name) into an array of distinct `{ name, slug, label, ... }` term objects using `taxonomies.<key>.<name>` from `_data/taxonomies.yml`. The taxonomy key argument (for example `"tags"`) is required.
+
+### `related`
+
+```liquid
+{% assign related_posts = collections | related: 3 %}
+{% for post in related_posts %}
+  <a href="{{ post.url | replace: 'index.html', '' }}">{{ post.data.title }}</a>
+{% endfor %}
+```
+
+Finds up to `limit` pages (default `5`) from `collections` that share the most tags with the current page (excluding the current page itself). Candidates are ranked by shared tag count descending, then newest `date` descending, then `url` ascending.
+
+Bouze builds an inverted tag index (`RelatedIndex`) once during `uses: collect`, so `collections | related` runs in $O(\sum |\text{tag}|)$ time per page without cloning or converting the `collections` map.
+
 ### `feed`
 
 ```liquid
@@ -252,7 +280,7 @@ Requires `site.url` in `bouze.yml` or `url` in `_data/site.yml`. Each entry read
 
 ## Navigation filters
 
-All navigation filters operate on a sidebar list (typically loaded from `_data/sidebar.yml`), compare URLs with trailing `index.html` stripped, and resolve bare URL strings (such as `- /guide/intro/`) into `{ label, link }` using page titles from `collections.urls`.
+All navigation filters operate on a sidebar list (typically loaded from `_data/sidebar.yml`), compare URLs with trailing `index.html` stripped, and resolve bare URL strings (such as `- /guide/intro/`) into `{ label, link }` using a pre-indexed URL-to-title map built from `collections.urls`.
 
 ### `nav_active`
 

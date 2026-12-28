@@ -103,14 +103,31 @@ tags:
   blood: Blood Language
 ```
 
-Both `group_by`, `term`, `feed`, and `pagination.by` read `taxonomies.<key>.<name>` automatically:
+`group_by`, `term`, `terms`, `feed`, and `pagination.by` read `taxonomies.<key>.<name>` automatically:
 
 ```liquid
-{% for raw_tag in tags %}
-  {% assign t = raw_tag | term: "tags" %}
+{% assign page_tags = tags | terms: "tags" %}
+{% for t in page_tags %}
   <a href="/tags/{{ t.slug }}/">{{ t.label }}</a>
 {% endfor %}
 ```
+
+## Finding related pages (`related`)
+
+Use [`related`](../reference/liquid.md#related) to list pages that share the most tags with the current page without scanning every collection in Liquid:
+
+```liquid
+{% assign related_posts = collections | related: 3 %}
+{% if related_posts.size > 0 %}
+<ul>
+  {% for post in related_posts %}
+  <li><a href="{{ post.url | replace: 'index.html', '' }}">{{ post.data.title }}</a></li>
+  {% endfor %}
+</ul>
+{% endif %}
+```
+
+Bouze builds an inverted tag index once during `collect`, ranking candidates by shared tag count (descending), then newest `date`, then ascending `url`.
 
 ## Related
 

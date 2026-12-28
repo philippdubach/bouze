@@ -3,7 +3,7 @@ title: Getting started
 description: Install Bouze from prebuilt native binaries on Linux, macOS, or Windows, verify it runs, and build your first site.
 ---
 
-Bouze ships as a single **4.5 MiB** native executable with zero runtime dependencies (no Blood compiler, no .NET, no Node.js, and no ICU library required).
+Bouze ships as a single **8.1 MiB** native executable (including bundled TextMate grammars and themes) with zero runtime dependencies (no Blood compiler, no .NET, no Node.js, and no ICU library required).
 
 Prebuilt binaries are published on [GitHub Releases](https://github.com/sebastienros/bouze/releases) for:
 

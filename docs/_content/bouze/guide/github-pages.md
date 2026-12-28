@@ -16,7 +16,7 @@ A GitHub Pages project site is served under `https://<user>.github.io/<repo>/`. 
 
 ## Example workflow
 
-Install the prebuilt Bouze binary directly from GitHub Releases — downloading and verifying the 4.5 MiB binary takes about one second with no compiler toolchain required:
+Install the prebuilt Bouze binary directly from GitHub Releases — downloading and verifying the 8.1 MiB binary takes about one second with no compiler toolchain required:
 
 ```yaml
 name: Documentation
