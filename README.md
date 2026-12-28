@@ -16,7 +16,9 @@ Zero C/FFI dependencies — compiled to a single native executable built entirel
 
 ## Install
 
-Prebuilt native binaries are published on [GitHub Releases](https://github.com/sebastienros/bouze/releases) for Linux (`linux-x64`, `linux-arm64`) and macOS Apple silicon (`osx-arm64`).
+Prebuilt native binaries are published on [GitHub Releases](https://github.com/sebastienros/bouze/releases) for Linux (`linux-x64`, `linux-arm64`), macOS Apple silicon (`osx-arm64`), and Windows x64 (`win-x64`).
+
+**Linux & macOS:**
 
 ```sh
 # Install the latest release into ~/.bouze/bin (verifies SHA-256)
@@ -24,6 +26,13 @@ curl -fsSL https://github.com/sebastienros/bouze/releases/latest/download/instal
 
 # Or pin v0.1.0 explicitly
 curl -fsSL https://github.com/sebastienros/bouze/releases/download/v0.1.0/install.sh | sh -s -- --version 0.1.0
+```
+
+**Windows (PowerShell):**
+
+```powershell
+# Install the latest release into %LOCALAPPDATA%\bouze\bin (verifies SHA-256)
+irm https://github.com/sebastienros/bouze/releases/latest/download/install.ps1 | iex
 ```
 
 Verify the installation and build a site:
