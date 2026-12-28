@@ -41,7 +41,7 @@ error: check-links: 2 broken link(s):
 
 ## Example
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   layout:
     needs: highlight

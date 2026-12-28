@@ -4,7 +4,7 @@ description: Deduplicates output paths, creates parent directories, and writes a
 liquid: false
 ---
 
-`uses: write` is the final sink step that writes virtual files to the output directory (`-o` / `--output`, or `site.output` in `douze.yml`, defaulting to `_site`).
+`uses: write` is the final sink step that writes virtual files to the output directory (`-o` / `--output`, or `site.output` in `bouze.yml`, defaulting to `_site`).
 
 Every file that reached `write` — rendered HTML pages, generated sitemaps, search assets, redirect stubs, and untouched static assets such as images, CSS, JS, and fonts — is written to disk.
 
@@ -23,7 +23,7 @@ Every file that reached `write` — rendered HTML pages, generated sitemaps, sea
 
 ## Options
 
-None. Use the CLI flag `-o` / `--output` or `site.output` in `douze.yml` to change the target output folder.
+None. Use the CLI flag `-o` / `--output` or `site.output` in `bouze.yml` to change the target output folder.
 
 ## Errors
 
@@ -37,7 +37,7 @@ error: write: cannot write '/path/to/_site/index.html': ...
 
 Combine the main rendered pages branch with parallel output-generating branches (`search`, `sitemap`, `redirects`):
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   layout:
     needs: highlight

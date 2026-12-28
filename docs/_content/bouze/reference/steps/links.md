@@ -42,7 +42,7 @@ External URLs (`https://...`), relative URLs, `#fragment` links, and `<link rel=
 
 ## Example
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 site:
   url: https://example.com/docs
 

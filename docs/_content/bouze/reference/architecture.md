@@ -12,7 +12,7 @@ Bouze depends exclusively on 10 official Blood ecosystem packages plus its own e
 | Package | Role in Bouze |
 | --- | --- |
 | `liquid` (`pkg/liquid`, `caps: []`) | Standalone pure-Blood Liquid tokenizer, parser, evaluator, and standard filter library. |
-| `yaml` | Parses `douze.yml`, YAML front matter, site/folder data, chart specs, and `check-code` validation. |
+| `yaml` | Parses `bouze.yml`, YAML front matter, site/folder data, chart specs, and `check-code` validation. |
 | `toml` | Parses `+++` TOML front matter, `.toml` data files, and `check-code` validation. |
 | `csv` | Parses `.csv` and `.tsv` site data tables into arrays of row objects. |
 | `md` | CommonMark + GFM Markdown rendering engine. |
@@ -30,7 +30,7 @@ All standard I/O, filesystem access, TCP sockets (`serve`), process spawning (`g
 ```text
 bouze/
 ├── main.blood              # CLI argument parser, PoolTasks + Host entry point
-├── workflow.blood          # douze.yml loader, SiteOptions, MarkdownOptions, DefaultWorkflow, topo sort
+├── workflow.blood          # bouze.yml loader, SiteOptions, MarkdownOptions, DefaultWorkflow, topo sort
 ├── parallel.blood          # Worker sizing, chunk scheduling, compact helpers
 ├── vfile.blood             # VirtualFile, Metadata, DiskFile discovery
 ├── path_util.blood         # Virtual path normalization, joining, relative URL resolution
@@ -70,7 +70,7 @@ bouze/
 
 ```mermaid
 flowchart TD
-    A[CLI & douze.yml] --> B[Topo-sort DAG & consumer counts]
+    A[CLI & bouze.yml] --> B[Topo-sort DAG & consumer counts]
     B --> C[Walk source dir & pre-parse _includes]
     C --> D[Parallel disk reads for inputs]
     D --> E[Run step: borrow read-only or par_for_chunks_mut]

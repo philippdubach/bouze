@@ -126,7 +126,7 @@ Leaves URLs containing `://` unchanged; otherwise guarantees a leading `/` (`/gu
 {{ url | replace: 'index.html', '' | absolute_url }}
 ```
 
-Joins `site.url` (from `douze.yml` or `_data/site.yml`) with the normalized path (stripping trailing `index.html`). URLs already containing `://` are normalized and returned as-is.
+Joins `site.url` (from `bouze.yml` or `_data/site.yml`) with the normalized path (stripping trailing `index.html`). URLs already containing `://` are normalized and returned as-is.
 
 ### `date_to_xmlschema`
 
@@ -248,7 +248,7 @@ Generates a complete feed document from a collection, sorted newest-first by `da
 | `author` | `site.author` (else `title`) | Feed author name. |
 | `url` | `"/"` | Home page path relative to `site.url`. |
 
-Requires `site.url` in `douze.yml` or `url` in `_data/site.yml`. Each entry reads `title`, `date`, `updated`, `guid`, `tags`, and `description` from the page's data.
+Requires `site.url` in `bouze.yml` or `url` in `_data/site.yml`. Each entry reads `title`, `date`, `updated`, `guid`, `tags`, and `description` from the page's data.
 
 ## Navigation filters
 

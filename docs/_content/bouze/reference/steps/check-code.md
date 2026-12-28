@@ -54,7 +54,7 @@ error: check-code: /guide/frontmatter/index.html: invalid toml fence
 
 ## Example
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   pages:
     inputs: "_content/**"

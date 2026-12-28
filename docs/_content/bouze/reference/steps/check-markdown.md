@@ -32,7 +32,7 @@ error: check-markdown: /guide/intro/index.md: unclosed code fence starting at li
 
 ## Example
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   pages:
     inputs: "_content/**"

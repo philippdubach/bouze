@@ -9,7 +9,7 @@ Bouze ships a pure-Blood TextMate syntax highlighting engine (`highlighting/`) w
 
 Add [`uses: highlight`](../reference/steps/highlight.md) after `markdown` (and after `check-code`, if used) and include the generated stylesheet in your base layout:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   markdown:
     needs: render
@@ -43,7 +43,7 @@ pub fn greet(name: str) -> str {
 }
 ```
 
-When `title-from-comment` is `true` (the default) and no `title="..."` is given, Bouze automatically promotes a leading filename comment (`// src/app.ts`, `# douze.yml`, `<!-- index.html -->`, `/* site.css */`) into the caption and removes that comment line.
+When `title-from-comment` is `true` (the default) and no `title="..."` is given, Bouze automatically promotes a leading filename comment (`// src/app.ts`, `# bouze.yml`, `<!-- index.html -->`, `/* site.css */`) into the caption and removes that comment line.
 
 ## Terminal frames and copying
 
@@ -61,7 +61,7 @@ By default (`copy-terminal-comments: false`), `#` comment lines are stripped fro
 
 Highlight whole lines with `{1,3-5}`, `mark={...}`, `ins={...}` (`add=`), and `del={...}` (`rem=`), optionally prefixed with a label (`{"Note":2}`), and highlight inline substrings (`"text"`) or regex matches (`/pattern/`):
 
-```yaml title="douze.yml" {"Highlight step":4-8} ins={6}
+```yaml title="bouze.yml" {"Highlight step":4-8} ins={6}
 steps:
   markdown:
     needs: render
@@ -79,7 +79,7 @@ Bouze automatically boosts token foreground contrast (`min-contrast: 5.5` by def
 
 Use `diff` with `lang=<language>` (or `useDiffSyntax` on any language fence) to render `+` and `-` lines as `ins` and `del` markers while preserving full TextMate syntax highlighting for the underlying language:
 
-```diff lang=yaml title="douze.yml"
+```diff lang=yaml title="bouze.yml"
  steps:
    markdown:
      needs: render
@@ -113,7 +113,7 @@ pub fn main() {
 
 Load custom TextMate JSON grammars or VS Code JSON(C) themes from your source directory, or map shorthand fence names with `aliases`:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 highlight:
   needs: markdown
   uses: highlight

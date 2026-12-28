@@ -7,9 +7,9 @@ Bouze renders Markdown through Blood's native `md` package combined with built-i
 
 ## Configuration
 
-Configure extensions under the top-level `markdown:` key in `douze.yml`:
+Configure extensions under the top-level `markdown:` key in `bouze.yml`:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 markdown:
   extensions: [pipetables, footnotes, tasklists, definitionlists, attributes, autolinks, alerts, customcontainers]
   aside:
@@ -36,14 +36,14 @@ Bouze supports both GitHub-style alert blockquotes (`> [!NOTE]`, `[!TIP]`, `[!IM
 Use `:::tip[Title]`, `:::note`, `:::caution`, or `:::danger` when you want custom headings or multiple blocks inside a callout.
 :::
 
-Customize the HTML element (`tag`), base CSS class (`class`), allowed `kinds`, and default `titles` under `markdown.aside` in `douze.yml`.
+Customize the HTML element (`tag`), base CSS class (`class`), allowed `kinds`, and default `titles` under `markdown.aside` in `bouze.yml`.
 
 ## Synced tabs
 
 Wrap tab panels in `::::tabs[GroupName]` and `:::tab[Label]` (use more colons on the outer `::::tabs` container than on the inner `:::tab` panels). Bouze emits `tabs.css` and `tabs.js` into `markdown.tabs.output` only when at least one page actually uses tabs:
 
 ::::tabs[Package]
-:::tab[douze.yml]
+:::tab[bouze.yml]
 ```yaml
 site:
   url: https://sebastienros.github.io

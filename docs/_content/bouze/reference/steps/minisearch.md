@@ -72,7 +72,7 @@ See [Add site search recipe](../../recipes/search.md) for theming variables, key
 
 ## Example
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   layout:
     needs: headings

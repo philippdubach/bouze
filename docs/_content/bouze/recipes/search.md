@@ -6,11 +6,11 @@ liquid: false
 
 [`uses: minisearch`](../reference/steps/minisearch.md) builds a heading-delimited search index (`index.json`) and emits a self-contained browser search runtime (`minisearch.js`, `search.js`, `search.css`) directly during the Bouze build.
 
-## 1. Add `headings` and `minisearch` to `douze.yml`
+## 1. Add `headings` and `minisearch` to `bouze.yml`
 
 Run [`headings`](../reference/steps/headings.md) before `layout` so every `<h2>`–`<h4>` gets an `id`, then wire `minisearch` after `layout` (or `links`) and add it to `write.needs`:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   markdown:
     needs: render

@@ -12,11 +12,11 @@ The step emits only its generated files, so [write](write.md) must depend on bot
 | --- | --- |
 | Shape | reduce (read-only) |
 | Default `match` | `**/*.html` (under the output sitemap's directory) |
-| Default workflow | yes, when `site.url` is set in `douze.yml` and `site.sitemap` is not `false` |
+| Default workflow | yes, when `site.url` is set in `bouze.yml` and `site.sitemap` is not `false` |
 
 ## What it does
 
-- Requires `site.url` in `douze.yml` (or `url` in `_data/site.yml`) so all `<loc>` entries are absolute URLs.
+- Requires `site.url` in `bouze.yml` (or `url` in `_data/site.yml`) so all `<loc>` entries are absolute URLs.
 - Only lists `.html` files located under the directory of `with.output` (for example `output: docs/sitemap.xml` lists only pages under `/docs/`).
 - Strips trailing `index.html` from page URLs and sorts `<url>` entries lexicographically by `<loc>`.
 - Excludes:
@@ -61,7 +61,7 @@ error: step 'sitemap' needs 'site.url' to write absolute sitemap URLs
 
 ## Example
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 site:
   url: https://example.com
 

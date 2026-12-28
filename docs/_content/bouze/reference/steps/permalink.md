@@ -57,7 +57,7 @@ When a file defines a `pagination:` mapping with `data` and either `size` or `by
 
 ## Example
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   pages:
     inputs: "_content/**"

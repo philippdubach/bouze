@@ -67,7 +67,7 @@ date: 2027-01-15
 
 Add `require:` to your `frontmatter` step so pages missing essential metadata fail the build immediately:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   pages:
     inputs: ["_content/**", "!_content/**/*.{yml,yaml,json}"]

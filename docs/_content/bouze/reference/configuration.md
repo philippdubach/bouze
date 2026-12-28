@@ -1,14 +1,14 @@
 ---
-title: Configuration (douze.yml)
-description: Full schema of douze.yml — site, markdown, and steps sections, glob syntax, the default workflow, and validation errors.
+title: Configuration (bouze.yml)
+description: Full schema of bouze.yml — site, markdown, and steps sections, glob syntax, the default workflow, and validation errors.
 liquid: false
 ---
 
-`douze.yml` at the root of the source directory (or the path passed to `-w` / `--workflow`) configures a Bouze build. It is a YAML mapping with optional top-level keys `site`, `markdown`, `steps`, and `vars`.
+`bouze.yml` at the root of the source directory (falling back to `douze.yml` if `bouze.yml` is absent, or the path passed to `-w` / `--workflow`) configures a Bouze build. It is a YAML mapping with optional top-level keys `site`, `markdown`, `steps`, and `vars`.
 
-A site without `douze.yml`, an empty file, or a file without `steps:` builds with the [default workflow](#default-workflow).
+A site without `bouze.yml`, an empty file, or a file without `steps:` builds with the [default workflow](#default-workflow).
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 site:
   content: _content
   data: _data
@@ -71,9 +71,9 @@ Configures site directories and settings exposed under `site` in templates.
 | `liquid-tag` | boolean | `false` | Accepted in `site` configuration (`{% liquid %}` is enabled in Bouze's template parser). |
 | `locales` | mapping | none | Accepted in `site` configuration. |
 
-When site data also defines a `site` mapping (for example `_data/site.yml`), its keys are layered over `site.url` from `douze.yml`, so templates can read `site.title` from `_data/site.yml` and `site.url` from `douze.yml`.
+When site data also defines a `site` mapping (for example `_data/site.yml`), its keys are layered over `site.url` from `bouze.yml`, so templates can read `site.title` from `_data/site.yml` and `site.url` from `bouze.yml`.
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 site:
   content: content
   data: data
@@ -88,7 +88,7 @@ site:
 
 Configures Markdown rendering for the [markdown](steps/markdown.md) step.
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 markdown:
   extensions: [pipetables, footnotes, tasklists, definitionlists, attributes, autolinks, alerts, customcontainers]
   aside:
@@ -184,9 +184,9 @@ For example, `["_content/**", "!_content/**/*.{yml,yaml,json}"]` selects every f
 
 ## Default workflow
 
-When a site has no `douze.yml` (or omits `steps:`), Bouze infers the following workflow (using `site.content`, `site.data`, `site.url`, and `site.sitemap`):
+When a site has no `bouze.yml` (or omits `steps:`), Bouze infers the following workflow (using `site.content`, `site.data`, `site.url`, and `site.sitemap`):
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   site-data:
     inputs: "_data/**/*.{yml,yaml,json,xml,toml,csv,tsv}"
@@ -239,7 +239,7 @@ Bouze validates the workflow before reading site files and exits with code `1` o
 
 | Error | Cause |
 | --- | --- |
-| `workflow file must be a YAML mapping` | The root of `douze.yml` is a list or scalar. |
+| `workflow file must be a YAML mapping` | The root of `bouze.yml` is a list or scalar. |
 | `unknown top-level key '<key>'` | Top-level key other than `site`, `vars`, `markdown`, or `steps`. |
 | `unknown key '<key>' in 'site'` | Unrecognized key under `site:` (also checked for `markdown:`, `markdown.aside:`, `markdown.tabs:`, `markdown.math:`, and `markdown.code:`). |
 | `'mermaid' must be true or false` | Non-boolean value for `mermaid`, `graphviz`, or `charts`. |

@@ -60,7 +60,7 @@ error: frontmatter: /_content/bad.md: yaml(2,1): ...
 
 ## Example
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   pages:
     inputs: ["_content/**", "!_content/**/*.{yml,yaml,json}"]

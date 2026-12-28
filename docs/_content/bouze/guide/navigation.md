@@ -97,7 +97,7 @@ By default `nav_prev_next` stays within the current group. Pass `across: true` (
 
 Add [`uses: headings`](../reference/steps/headings.md) between `markdown` and `layout`:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 headings:
   needs: markdown
   uses: headings

@@ -60,7 +60,7 @@ CI platforms typically perform shallow clones (`fetch-depth: 1`), which makes ev
 
 ## Example
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   pages:
     inputs: "_content/**"

@@ -4,7 +4,7 @@ description: Every variable available in Bouze Liquid templates, which step sets
 liquid: false
 ---
 
-Templates read metadata values such as `title`, `url`, `page.updated`, `collections.post`, and `site.url`. A page's data combines its front matter, step-generated metadata, folder data, site data, `douze.yml` settings, and layout front matter.
+Templates read metadata values such as `title`, `url`, `page.updated`, `collections.post`, and `site.url`. A page's data combines its front matter, step-generated metadata, folder data, site data, `bouze.yml` settings, and layout front matter.
 
 ## Scope resolution order
 
@@ -13,7 +13,7 @@ When a template (or a step option such as `layout` or `permalink`) resolves a va
 1. **Page's own metadata** — front matter keys, step-generated keys (`page`, `url`, `pagination`, `headings`, `toc`, `links`, `anchors`), and variables captured with `{% capture %}` during [liquid](steps/liquid.md).
 2. **Folder data** — published by `uses: data` with `scope: folder`, walking from the page's own directory up through each parent directory to `/`.
 3. **Site data** — published by `uses: data` with `scope: site`, plus site-level scopes from steps such as [collect](steps/collect.md) (`collections`). When a step lists multiple `needs: [a, b]`, earlier entries take precedence over later ones.
-4. **Settings scope** — `site.url` from `douze.yml`. When folder or site data defines a `site` mapping (for example `_data/site.yml`), Bouze overlays it onto the settings `site` object so `site.url` from `douze.yml` remains available alongside `site.title` unless overridden.
+4. **Settings scope** — `site.url` from `bouze.yml`. When folder or site data defines a `site` mapping (for example `_data/site.yml`), Bouze overlays it onto the settings `site` object so `site.url` from `bouze.yml` remains available alongside `site.title` unless overridden.
 5. **Layout fallback** — inside `uses: layout`, front matter from the layout chain, with inner layouts taking precedence over outer layouts.
 6. **Default scope** — lowest-precedence fallback scope, if any step supplies one.
 
@@ -124,7 +124,7 @@ Set on HTML pages by [links](steps/links.md):
 
 ## `site`, `sidebar`, and `taxonomies`
 
-- **`site`** — `site.url` from `douze.yml`, merged with any `_data/site.{yml,yaml,json,toml}` file (`site.title`, `site.description`, `site.language`, `site.author`, etc.).
+- **`site`** — `site.url` from `bouze.yml`, merged with any `_data/site.{yml,yaml,json,toml}` file (`site.title`, `site.description`, `site.language`, `site.author`, etc.).
 - **`sidebar`** — navigation list loaded from `_data/sidebar.yml` (or folder data) and queried with the [`nav_*` filters](liquid.md#navigation-filters).
 - **`taxonomies`** — optional `_data/taxonomies.yml` mapping `taxonomies.<key>.<name>` to display labels, custom slugs, and extra fields used by [`group_by`](liquid.md#group_by), [`term`](liquid.md#term), [`feed`](liquid.md#feed), and `pagination.by`.
 - **Any other `_data/` file** — exposed at the top level by its path relative to `_data/` without extension (for example `_data/meta.yml` → `meta`, `_data/people.yml` → `people`).

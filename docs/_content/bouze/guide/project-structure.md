@@ -10,7 +10,7 @@ A Bouze site is a plain folder of Markdown, HTML, data files, and layouts. No co
 
 ```text
 my-site/
-├── douze.yml            # Optional workflow and Markdown configuration
+├── bouze.yml            # Optional workflow and Markdown configuration
 ├── _content/            # Pages, folder data, and static assets
 │   ├── index.md         # -> _site/index.html
 │   ├── about.md         # -> _site/about/index.html
@@ -47,9 +47,9 @@ Files inside `_content/` that no transformation step matches — images (`.png`,
 
 ## Customizing directory names
 
-Override any default directory in `douze.yml`:
+Override any default directory in `bouze.yml`:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 site:
   content: pages
   data: data
@@ -64,4 +64,4 @@ When you omit `steps:`, the inferred default workflow automatically uses your co
 
 - [Getting started](getting-started.md)
 - [Workflows](workflows.md)
-- [Configuration (`douze.yml`)](../reference/configuration.md)
+- [Configuration (`bouze.yml`)](../reference/configuration.md)

@@ -10,7 +10,7 @@ Bouze's default workflow already includes `site-data`, `folder-data`, `frontmatt
 
 ```text
 my-blog/
-├── douze.yml
+├── bouze.yml
 ├── _data/
 │   ├── site.yml
 │   └── taxonomies.yml
@@ -30,9 +30,9 @@ my-blog/
 
 ## 2. Configure site metadata
 
-Set `site.url` in `douze.yml` (used by `sitemap` and `feed`) and descriptive metadata in `_data/site.yml`:
+Set `site.url` in `bouze.yml` (used by `sitemap` and `feed`) and descriptive metadata in `_data/site.yml`:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 site:
   url: https://example.com
 ```

@@ -12,7 +12,7 @@ Files under `_data/` (configured by `uses: data` with `scope: site`) become top-
 
 | File | Variable |
 | --- | --- |
-| `_data/site.yml` | `site` (layered over `site.url` from `douze.yml`) |
+| `_data/site.yml` | `site` (layered over `site.url` from `bouze.yml`) |
 | `_data/meta.json` | `meta` |
 | `_data/team.csv` | `team` (list of row objects keyed by header names) |
 | `_data/people.toml` | `people` |
@@ -56,10 +56,10 @@ When multiple scopes define the same key, higher-precedence scopes win:
 1. Page front matter (and step-generated keys such as `url`, `page`, `toc`)
 2. Folder data — walking from the page's own folder up through parent folders to `/`
 3. Site data (`_data/`) and `collect` outputs (`collections`)
-4. `site` settings from `douze.yml` (`site.url`)
+4. `site` settings from `bouze.yml` (`site.url`)
 5. Layout front matter (innermost layout first)
 
-When `_data/site.yml` defines a `site` mapping, Bouze merges it over `site.url` from `douze.yml`, so `site.title` comes from `_data/site.yml` while `site.url` still comes from `douze.yml` unless `_data/site.yml` sets `url` too.
+When `_data/site.yml` defines a `site` mapping, Bouze merges it over `site.url` from `bouze.yml`, so `site.title` comes from `_data/site.yml` while `site.url` still comes from `bouze.yml` unless `_data/site.yml` sets `url` too.
 
 ## YAML merge keys
 

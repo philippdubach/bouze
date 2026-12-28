@@ -28,7 +28,7 @@ Metadata placed after the language on a fenced code block controls frames, title
 
 | Option | Meaning |
 | --- | --- |
-| `title="douze.yml"` | Sets the block caption (`has-title`). Without an explicit title, a filename comment on one of the first 4 lines (`// src/app.ts`, `# config.yml`, `<!-- index.html -->`, `/* a.css */`) is extracted as the title and removed when `title-from-comment: true`. |
+| `title="bouze.yml"` | Sets the block caption (`has-title`). Without an explicit title, a filename comment on one of the first 4 lines (`// src/app.ts`, `# config.yml`, `<!-- index.html -->`, `/* a.css */`) is extracted as the title and removed when `title-from-comment: true`. |
 | `frame=auto \| code \| terminal \| none` | Chooses the frame style. `auto` selects `terminal` for shell languages (`bash`, `sh`, `shell`, `zsh`, `fish`, `powershell`, `cmd`, `console`, `nu`, etc.) unless the title is a filename or the code starts with `#!`. `frame=none` omits the Copy button. |
 | `{1,3-5}`, `mark={2}`, `ins={3}`, `del={4}` | Highlights whole lines (`add=` aliases `ins=`; `rem=` aliases `del=`). Prefix a range with a label (`{"Note":2-3}`) to set `data-label="..."` on the first line of each contiguous range. |
 | `"literal"`, `ins="text"`, `del="text"`, `/regex/` | Inline text or PCRE regex markers rendered as `<mark>`, `<ins>`, or `<del>`. Regexes with capturing groups mark the captured groups. |
@@ -65,7 +65,7 @@ error: option 'tab-width' of step 'highlight' must be 0 to 16
 
 ## Example
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   pages:
     inputs: "_content/**"

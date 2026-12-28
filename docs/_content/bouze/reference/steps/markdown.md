@@ -4,7 +4,7 @@ description: Converts Markdown files to HTML with GFM extensions, asides, tabs, 
 liquid: false
 ---
 
-`uses: markdown` converts `.md` files to `.html` using Blood's native `md` CommonMark/GFM renderer plus Bouze's built-in preprocessing extensions (`markdown/render.blood`), configured by the top-level [`markdown:` section](../configuration.md#markdown) of `douze.yml`.
+`uses: markdown` converts `.md` files to `.html` using Blood's native `md` CommonMark/GFM renderer plus Bouze's built-in preprocessing extensions (`markdown/render.blood`), configured by the top-level [`markdown:` section](../configuration.md#markdown) of `bouze.yml`.
 
 | | |
 | --- | --- |
@@ -24,7 +24,7 @@ For each matching non-binary file:
    - Synced tabs (`::::tabs[Group]` / `:::tab[Label]`), injecting `tabs.css` and `tabs.js` once per page that uses tabs.
    - Inline SVG rendering for `mermaid` (`mermaid: true`), `dot`/`graphviz` (`graphviz: true`), and YAML `chart` (`charts: true`) fences.
    - Build-time LaTeX-to-MathML conversion for `$...$`, `$$...$$`, and `math` fences when `markdown.math` is enabled, injecting the math stylesheet once per page that uses math.
-   - Code fence metadata preservation: info strings after the language (such as `title="douze.yml" {1,3-5}`) are stored in `data-meta="..."` on `<code>` for downstream [check-code](check-code.md) and [highlight](highlight.md) steps.
+   - Code fence metadata preservation: info strings after the language (such as `title="bouze.yml" {1,3-5}`) are stored in `data-meta="..."` on `<code>` for downstream [check-code](check-code.md) and [highlight](highlight.md) steps.
 3. **Relative link rewriting** — when an upstream [collect](collect.md) step published `collections:sources`, relative `href`, `src`, and `poster` attributes pointing to source `.md` pages or co-located assets are rewritten to their resolved output URLs (preserving `?query` and `#fragment` suffixes).
 4. **Extension rename** — changes the virtual file path from `.md` to `.html` so downstream HTML steps (`headings`, `check-code`, `highlight`, `layout`, `links`) match it.
 5. **Conditional asset emission** — if at least one page used tabs and `markdown.tabs.output` is set, emits `tabs.css` and `tabs.js`; if at least one page used math and `markdown.math.output` is set, emits `math.0257f140.css`, `stix-two-math.03f1adf3.woff2`, and `stix-two-math.LICENSE.txt`.
@@ -33,11 +33,11 @@ A Markdown page whose `permalink` produced a non-`.md` path (such as `/feed.xml`
 
 ## Options
 
-The `markdown` step takes no `with:` options of its own — all rendering settings live under the top-level [`markdown:`](../configuration.md#markdown) section of `douze.yml`.
+The `markdown` step takes no `with:` options of its own — all rendering settings live under the top-level [`markdown:`](../configuration.md#markdown) section of `bouze.yml`.
 
 ## Example
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 markdown:
   extensions: [pipetables, footnotes, tasklists, autolinks, alerts, customcontainers]
   aside:

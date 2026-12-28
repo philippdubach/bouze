@@ -4,7 +4,7 @@ description: Wrap pages with chained Liquid layouts, set default layouts with fo
 liquid: false
 ---
 
-Layouts and reusable Liquid partials live in `_includes/` (configurable via `site.includes` in `douze.yml`). Bouze parses every file in `_includes/` once at build startup and shares the compiled ASTs across all worker threads.
+Layouts and reusable Liquid partials live in `_includes/` (configurable via `site.includes` in `bouze.yml`). Bouze parses every file in `_includes/` once at build startup and shares the compiled ASTs across all worker threads.
 
 ## Creating a base layout
 

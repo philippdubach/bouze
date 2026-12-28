@@ -23,7 +23,7 @@ Only HTML content is modified; paths and file metadata stay unchanged. Non-HTML 
 
 ## Options
 
-None. Layouts are loaded from `site.includes` (default `_includes/`) configured in `douze.yml`.
+None. Layouts are loaded from `site.includes` (default `_includes/`) configured in `bouze.yml`.
 
 ## Errors
 

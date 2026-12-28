@@ -118,7 +118,7 @@ bouze serve -s my-site --port 8080
 ```
 
 :::tip[Inspect the default workflow]
-Run `bouze -s my-site --print-workflow` to print the exact YAML workflow Bouze inferred for your site. Save that output as `douze.yml` whenever you want to customize individual steps.
+Run `bouze -s my-site --print-workflow` to print the exact YAML workflow Bouze inferred for your site. Save that output as `bouze.yml` whenever you want to customize individual steps.
 :::
 
 ## Build from source

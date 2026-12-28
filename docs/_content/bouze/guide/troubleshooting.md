@@ -6,7 +6,7 @@ liquid: false
 
 When a build fails, Bouze prints the error to `stderr` prefixed with `error: ` and exits with code `1`. This page covers the most common issues and their fixes.
 
-## Workflow and `douze.yml` errors
+## Workflow and `bouze.yml` errors
 
 ### `workflow contains a dependency cycle`
 
@@ -20,7 +20,7 @@ A step references a name in `needs:` that does not match any key under `steps:`.
 
 [`data`](../reference/steps/data.md) and [`collect`](../reference/steps/collect.md) publish scopes without emitting files. Make sure your downstream step lists **both** the page-carrying step and the scope-publishing step in `needs:`, for example:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 render:
   needs: [permalink, collections]
   uses: liquid
@@ -30,7 +30,7 @@ render:
 
 `sitemap`, `minisearch`, and `redirects` emit only their own generated files. Make sure `write` lists them in `needs:`:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 write:
   needs: [links, search, sitemap, redirects]
   uses: write
@@ -87,9 +87,9 @@ A fenced code block (` ``` ` or `~~~`) was opened without a matching closing fen
 
 ### `step 'sitemap' needs 'site.url'` / `a feed needs absolute urls`
 
-Add `site.url` to `douze.yml` (or `url` to `_data/site.yml`):
+Add `site.url` to `bouze.yml` (or `url` to `_data/site.yml`):
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 site:
   url: https://example.com
 ```
@@ -101,5 +101,5 @@ CI runners default to shallow Git checkouts (`fetch-depth: 1`), so Git only sees
 ## Related
 
 - [CLI reference](../reference/cli.md)
-- [Configuration (`douze.yml`)](../reference/configuration.md)
+- [Configuration (`bouze.yml`)](../reference/configuration.md)
 - [Built-in steps reference](../reference/steps/index.md)

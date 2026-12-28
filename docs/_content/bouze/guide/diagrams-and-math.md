@@ -7,9 +7,9 @@ Bouze renders diagrams, charts, and mathematical formulas directly into semantic
 
 ## Configuration
 
-Enable the features you need under `markdown:` in `douze.yml`:
+Enable the features you need under `markdown:` in `bouze.yml`:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 markdown:
   mermaid: true
   graphviz: true

@@ -30,11 +30,11 @@ When pages move or split, use [`uses: redirects`](../reference/steps/redirects.m
     highlight: /reference/steps/highlight/
 ```
 
-## 2. Wire `redirects` into `douze.yml`
+## 2. Wire `redirects` into `bouze.yml`
 
 Connect `redirects` after `layout`, include it in `check-links.needs` (so links pointing to old paths validate cleanly), and include it in `write.needs`:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   layout:
     needs: highlight

@@ -8,9 +8,9 @@ Bouze includes a built-in [`feed`](../reference/liquid.md#feed) filter that gene
 
 ## 1. Set `site.url` and feed metadata
 
-Feeds require absolute URLs, so configure `site.url` in `douze.yml` and optional site metadata in `_data/site.yml`:
+Feeds require absolute URLs, so configure `site.url` in `bouze.yml` and optional site metadata in `_data/site.yml`:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 site:
   url: https://example.com
 ```

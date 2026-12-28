@@ -4,7 +4,7 @@ description: Every built-in workflow step in Bouze, with its shape, default matc
 liquid: false
 ---
 
-Each entry under `steps:` in `douze.yml` names a built-in step with `uses: <name>` and configures it with `with:`. This page lists all 19 built-in steps; each step has its own reference page documenting every option, output, and error.
+Each entry under `steps:` in `bouze.yml` names a built-in step with `uses: <name>` and configures it with `with:`. This page lists all 19 built-in steps; each step has its own reference page documenting every option, output, and error.
 
 ## All steps
 
@@ -37,7 +37,7 @@ Each entry under `steps:` in `douze.yml` names a built-in step with `uses: <name
 - **Output-generating reduce steps** (`redirects`, `minisearch`, `sitemap`) emit only their own generated files, so `write` must list both the main page branch and these branches: `needs: [links, search, sitemap, redirects]`.
 - **Validation branch steps** (`check-links`) emit no files and run on a side branch without blocking downstream file flow, while still failing the build on errors.
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   pages:
     inputs: "_content/**"
@@ -84,4 +84,4 @@ steps:
 - `match` filters against each file's **current** virtual path (after `permalink`, `/_content/guide.md` is `/guide/index.md`; after `markdown`, `/guide/index.html`).
 - Files that no step transforms (images, stylesheets, scripts, fonts) pass straight through to `write`.
 
-Run `bouze --print-workflow` to print the resolved workflow YAML, and see [Configuration (`douze.yml`)](../configuration.md#steps) for the full step schema.
+Run `bouze --print-workflow` to print the resolved workflow YAML, and see [Configuration (`bouze.yml`)](../configuration.md#steps) for the full step schema.

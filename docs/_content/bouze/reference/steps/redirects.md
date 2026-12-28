@@ -73,7 +73,7 @@ Entries are sorted ascending by `from`:
 
 ## Example
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   layout:
     needs: markdown

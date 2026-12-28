@@ -8,9 +8,9 @@ The [`sitemap`](../reference/steps/sitemap.md) step writes `sitemap.xml` and `/r
 
 ## Default workflow (zero custom steps)
 
-If your `douze.yml` does not define `steps:`, setting `site.url` automatically enables the `sitemap` step:
+If your `bouze.yml` does not define `steps:`, setting `site.url` automatically enables the `sitemap` step:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 site:
   url: https://example.com
 ```
@@ -21,7 +21,7 @@ Set `site.sitemap: false` if you want `site.url` without generating a sitemap.
 
 Add a `sitemap` step after `layout` (or `links`) and add it to `write.needs`:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 site:
   url: https://example.com
 

@@ -49,7 +49,7 @@ Bouze's engine automatically indexes each published collection list by URL on `B
 
 Collect Markdown pages for blog listings and navigation, plus a second collection after Markdown rendering that includes rendered HTML content:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   pages:
     inputs: "_content/**"

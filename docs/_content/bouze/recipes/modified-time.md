@@ -6,11 +6,11 @@ liquid: false
 
 Add [`uses: git`](../reference/steps/git.md) to your workflow to show accurate "Last updated" dates and contributor credits automatically from Git history — just like the footer of every page on this site.
 
-## 1. Wire `git` into `douze.yml`
+## 1. Wire `git` into `bouze.yml`
 
 Place `git` right after `frontmatter` and filter out bots or automated accounts with `ignore-authors`:
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   site-data:
     inputs: "_data/**/*.{yml,yaml,json}"

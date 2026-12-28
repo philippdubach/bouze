@@ -61,7 +61,7 @@ When hosting a site under a subpath such as `https://example.com/docs`, you have
 
 ## Keeping old URLs working
 
-When you move or rename a page, add a rule in `_data/redirects.yml` and wire [`uses: redirects`](../reference/steps/redirects.md) into `douze.yml`. Bouze emits HTML redirect stub pages (with query/fragment preservation) and an optional `redirects.json` manifest, and [`check-links`](../reference/steps/check-links.md) recognizes redirected routes automatically. See the [Redirects recipe](../recipes/redirects.md).
+When you move or rename a page, add a rule in `_data/redirects.yml` and wire [`uses: redirects`](../reference/steps/redirects.md) into `bouze.yml`. Bouze emits HTML redirect stub pages (with query/fragment preservation) and an optional `redirects.json` manifest, and [`check-links`](../reference/steps/check-links.md) recognizes redirected routes automatically. See the [Redirects recipe](../recipes/redirects.md).
 
 ## Related
 

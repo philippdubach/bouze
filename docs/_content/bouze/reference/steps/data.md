@@ -23,7 +23,7 @@ Each file's path relative to `root` (with extension removed) maps to a nested ke
 | File (with default `root: _data`) | Template variable |
 | --- | --- |
 | `_data/meta.yml` | `meta` |
-| `_data/site.toml` | `site` (layered over `site.url` from `douze.yml`) |
+| `_data/site.toml` | `site` (layered over `site.url` from `bouze.yml`) |
 | `_data/i18n/en.yml` | `i18n.en` |
 | `_data/team.csv` | `team` (list of row objects) |
 | `_data/people.json` | `people` |
@@ -64,7 +64,7 @@ error: unsupported data file extension '.txt' for '/_data/notes.txt'
 
 ## Example
 
-```yaml title="douze.yml"
+```yaml title="bouze.yml"
 steps:
   site-data:
     inputs: "_data/**/*.{yml,yaml,json,toml,csv,tsv,xml}"
@@ -101,4 +101,4 @@ steps:
 
 - [Data files guide](../../guide/data.md)
 - [Template data](../template-data.md)
-- [Configuration (`douze.yml`)](../configuration.md)
+- [Configuration (`bouze.yml`)](../configuration.md)
