@@ -3,7 +3,7 @@ title: Liquid templates
 description: Pure-Blood Liquid engine with pre-parsed templates, context-aware output encoding, and built-in navigation, taxonomy, and feed filters.
 ---
 
-Bouze embeds its own pure-Blood Liquid parser and evaluator ([`pkg/liquid`](https://github.com/sebastienros/bouze/tree/main/pkg/liquid)) wired to site metadata and filters (`liquid/eval.blood`, `liquid/filters.blood`). Templates run in two places:
+Bouze embeds its own pure-Blood Liquid parser and evaluator ([`pkg/liquid`](https://github.com/sebastienros/bouze/tree/main/pkg/liquid), `caps: []`, zero dependencies) wired to site metadata and filters (`liquid/eval.blood`, `liquid/filters.blood`). Templates run in two places:
 
 - **[`uses: liquid`](../reference/steps/liquid.md)** renders page files (`.md`, `.html`, `.xml`, `.json`, `.txt`, `.liquid`) before Markdown conversion.
 - **[`uses: layout`](../reference/steps/layout.md)** wraps rendered HTML pages in one or more layouts from `_includes/`.
@@ -33,8 +33,8 @@ Bouze chooses an output encoder automatically from the file's content type (or `
 | --- | --- |
 | Variables | `assign`, `capture`, `increment`, `decrement`, `echo` |
 | Control flow | `if` / `elsif` / `else` / `endif`, `unless` / `endunless`, `case` / `when` / `else` / `endcase` |
-| Loops | `for` (with `limit`, `offset`, `reversed`, `else`, `forloop`), `tablerow` (`tablerowloop`), `break`, `continue`, `cycle` |
-| Templates & comments | `include`, `render`, `raw` / `endraw`, `comment` / `endcomment`, `liquid`, `#` inline comments |
+| Loops | `for` (with `limit`, `offset`, `reversed`, `else`, `forloop`), `tablerow` (`tablerowloop`), `ifchanged`, `break`, `continue`, `cycle` |
+| Templates & comments | `include`, `render`, `raw` / `endraw`, `comment` / `endcomment`, `doc` / `enddoc`, `liquid`, `#` inline comments |
 
 Variables created with `capture` inside a page during `uses: liquid` are merged back into the page's metadata so outer layouts can read them.
 

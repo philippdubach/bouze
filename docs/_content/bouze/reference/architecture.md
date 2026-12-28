@@ -44,7 +44,9 @@ bouze/
 ├── feeds.blood             # RSS 2.0, Atom 1.0, and JSON Feed 1.1 generators
 ├── serve.blood             # Built-in HTTP/1.1 static file server over std.sys.Net
 ├── embedded_assets.blood   # Embedded MiniSearch, tabs, and MathML CSS/JS/font assets
-├── pkg/liquid/             # Reusable zero-dependency, zero-capability Liquid engine package
+├── pkg/liquid/             # Reusable zero-dependency, zero-capability (`caps: []`) Liquid engine package
+│   ├── README.md           # Package documentation, options reference, Host services, benchmarks
+│   └── src/                # Parser, AST, Value/DateTime, standard filters, evaluator, Golden/Fluid tests
 ├── highlighting/
 │   ├── color.blood         # RGBA / CIE LCH color parsing and WCAG contrast adjustment
 │   ├── theme.blood         # VS Code / TextMate JSON(C) theme loader, scope trie, code.css emitter
@@ -54,7 +56,7 @@ bouze/
 │   └── textmate_data.blood # Bundled textmate.zip (tm-grammars, tm-themes, Blood source.blood)
 ├── liquid/
 │   ├── ast.blood           # Liquid bridge helpers and Markdown fence protection
-│   ├── eval.blood          # liquid.Host layer bridging ScopeSet, pre-parsed includes, and filters
+│   ├── eval.blood          # Composable liquid.Host layers (ScopeSet resolver, _includes cache, clock)
 │   └── filters.blood       # Site filters (navigation, taxonomy, TOC, excerpt, reading_time, feeds)
 ├── markdown/
 │   ├── render.blood        # Markdown preprocessor (alerts, asides, tabs, math, fences, links)
@@ -82,7 +84,7 @@ flowchart TD
 
 Blood's algebraic effect system keeps side effects explicit across the codebase:
 
-- Pure modules (`pkg/liquid`, `node.blood`, `glob.blood`, `markdown/charts.blood`, `markdown/graphviz.blood`, `highlighting/color.blood`) declare zero I/O effects.
+- Pure modules (`pkg/liquid`, `node.blood`, `glob.blood`, `markdown/charts.blood`, `markdown/graphviz.blood`, `highlighting/color.blood`) declare zero I/O effects (`pkg/liquid` enforces `caps: []` in its manifest).
 - Parallel compute steps declare `needs { std.tasks.Tasks }`.
 - Only `engine.blood`, `steps/write.blood`, `steps/git.blood`, `steps/highlight.blood` (when reading custom disk grammars/themes), `steps/redirects.blood`, and `serve.blood` request `std.sys.Fs`, `std.sys.Process`, `std.sys.Clock`, or `std.sys.Net`.
 - `main.blood` wires `provide { std.sys.Host, std.tasks.PoolTasks }` once at the process boundary.
