@@ -407,3 +407,34 @@ test "workflow discovery prefers bouze.yml, falls back to douze.yml, and honors 
         assert sum_explicit.output_dir == std.path.join(root, "out_douze")
     }
 }
+
+test "textmate highlights standalone TOML, Markdown +++ TOML front matter, and embedded toml fences" {
+    provide { std.tasks.PoolTasks } {
+        let def = test_step("highlight", "highlight", parse_yaml("themes: [github-light, github-dark]\nmin-contrast: 0")?)
+        let toml_code = "# config\n[package]\nname = \"bouze\"\ndate = 2026-04-15\nenabled = true\n"
+        let md_fm = "+++\ntitle = \"Getting started\"\ndate = 2026-04-15\ntags = [\"guide\", \"install\"]\nlayout = \"doc.html\"\n+++\n\n# Heading\n"
+        let md_fence = "```toml\ntitle = \"Hello\"\ncount = 42\n```\n"
+        let html = "<pre><code class=\"language-toml\">${html_encode(toml_code)}</code></pre><pre><code class=\"language-markdown\">${html_encode(md_fm)}</code></pre><pre><code class=\"language-markdown\">${html_encode(md_fence)}</code></pre>"
+        let f = VirtualFile.from_text("/toml.html", "", html, Metadata.new("/"), .None)
+        let res = run_highlight_step(def, [move f])?
+        let page = res.files[0].text
+
+        // Standalone TOML: comment, section header, string, date, boolean
+        assert page.contains("data-language=\"toml\"")
+        assert page.contains("style=\"--0:#6A737D;--1:#6A737D\"># config</span>")
+        assert page.contains("style=\"--0:#6F42C1;--1:#B392F0\">package</span>")
+        assert page.contains("style=\"--0:#032F62;--1:#9ECBFF\">&quot;bouze&quot;</span>")
+        assert page.contains("style=\"--0:#005CC5;--1:#79B8FF\">true</span>")
+
+        // Markdown +++ TOML front matter: strings & dates highlighted as TOML, followed by Markdown heading
+        assert page.contains("style=\"--0:#032F62;--1:#9ECBFF\">&quot;Getting started&quot;</span>")
+        assert page.contains("style=\"--0:#005CC5;--1:#79B8FF\">2026-04-15</span>")
+        assert page.contains("style=\"--0:#032F62;--1:#9ECBFF\">&quot;doc.html&quot;</span>")
+        assert page.contains("style=\"--0:#005CC5;--0fw:bold;--1:#79B8FF;--1fw:bold\"># Heading</span>")
+
+        // Embedded ```toml fence inside Markdown
+        assert page.contains("style=\"--0:#032F62;--1:#9ECBFF\">&quot;Hello&quot;</span>")
+        assert page.contains("style=\"--0:#005CC5;--1:#79B8FF\">42</span>")
+    }
+}
+
