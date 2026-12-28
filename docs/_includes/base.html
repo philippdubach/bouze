@@ -9,7 +9,7 @@
   {%- if description %}
   <meta name="description" content="{{ description | strip_html }}">
   {%- endif %}
-  <meta name="theme-color" content="#c92a2a">
+  <meta name="theme-color" content="#140709">
   <link rel="icon" href="{{ base }}assets/favicon.svg" type="image/svg+xml">
   <link rel="canonical" href="{{ url | replace: 'index.html', '' | absolute_url }}">
   <meta property="og:title" content="{{ title }}">
@@ -19,21 +19,27 @@
   {%- endif %}
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=JetBrains+Mono:wght@400;600&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,600..900;1,9..144,600..800&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500;600&display=swap">
   <link rel="stylesheet" href="{{ base }}assets/code.css">
   <link rel="stylesheet" href="{{ base }}assets/site.css">
   <script>
     (() => {
       try {
-        const theme = localStorage.getItem("bouze-theme");
-        if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
-      } catch {}
+        const stored = localStorage.getItem("bouze-theme");
+        const theme = stored === "light" || stored === "dark" ? stored : "dark";
+        document.documentElement.dataset.theme = theme;
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.content = theme === "light" ? "#9e0b1b" : "#140709";
+      } catch {
+        document.documentElement.dataset.theme = "dark";
+      }
     })();
   </script>
 </head>
 <body class="{{ body_class | default: 'doc' }}">
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
+    <div class="scroll-vein" aria-hidden="true"></div>
     <div class="site-header__inner">
       <button class="icon-button menu-button" type="button" aria-label="Open the navigation" aria-expanded="false" aria-controls="sidebar" data-menu>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
@@ -60,6 +66,17 @@
         </a>
       </div>
     </div>
+    <svg class="site-header__drip" aria-hidden="true" width="100%" height="26">
+      <defs>
+        <pattern id="header-blood-drip" width="360" height="26" patternUnits="userSpaceOnUse">
+          <path class="drip__fill" d="M0 0h360v2c-12 0-18 0-24 2-4 1.4-5 6.2-9 6.2s-5-4.8-9-6.2c-7-2-32-2-42 0-6 1.5-6 11.8-12 11.8s-6-10.3-12-11.8c-10-2-46-2-55-.5-4 1-5 5-9 5s-5-4-9-5c-9-1.5-41-1.5-50 1-7 2-5 15.5-11 15.5s-4-13.5-11-15.5c-9-2.5-53-2.5-61-.5-5 1.2-5.5 7.5-10 7.5s-5-6.3-10-7.5C19 2 10 2 0 2Z"/>
+          <circle class="drip__fill" cx="118" cy="23.4" r="1.35"/>
+          <ellipse class="drip__glint" cx="116.4" cy="15.8" rx="0.9" ry="2.2"/>
+          <ellipse class="drip__glint" cx="262.6" cy="12" rx="0.8" ry="1.6"/>
+        </pattern>
+      </defs>
+      <rect width="100%" height="26" fill="url(#header-blood-drip)"/>
+    </svg>
   </header>
   {%- unless content contains 'id="sidebar"' %}
   <aside class="sidebar sidebar--mobile" id="sidebar" aria-label="Navigation">

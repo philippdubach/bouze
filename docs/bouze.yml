@@ -76,7 +76,11 @@ steps:
     needs: check-code
     uses: highlight
     with:
-      themes: [github-light, github-dark]
+      themes: [_themes/blood-dark.json, _themes/blood-light.json]
+      markers:
+        mark: ["#e11d3228", "#b50e201a"]
+        ins: ["#2ea04328", "#1f883d1c"]
+        del: ["#ff3b4e30", "#cf222e22"]
       stylesheet: bouze/assets/code.css
   layout:
     needs: highlight

@@ -1,18 +1,45 @@
-// Bouze documentation: theme toggle, mobile navigation, copy buttons, outline tracking and search.
+// Bouze documentation: theme toggle, scroll vein, mobile navigation, copy buttons, outline tracking and search.
 
 const root = document.documentElement;
+const themeMeta = document.querySelector('meta[name="theme-color"]');
 
-// Theme
+// Theme (Arterial Dark default, Bone Light toggle)
 
 function currentTheme() {
-  return root.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  if (root.dataset.theme === "light" || root.dataset.theme === "dark") return root.dataset.theme;
+  return matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+}
+
+function applyTheme(next) {
+  root.dataset.theme = next;
+  if (themeMeta) themeMeta.content = next === "light" ? "#9e0b1b" : "#140709";
+  try { localStorage.setItem("bouze-theme", next); } catch {}
 }
 
 document.querySelector("[data-theme-toggle]")?.addEventListener("click", () => {
-  const next = currentTheme() === "dark" ? "light" : "dark";
-  root.dataset.theme = next;
-  try { localStorage.setItem("bouze-theme", next); } catch {}
+  applyTheme(currentTheme() === "dark" ? "light" : "dark");
 });
+
+// Reading progress vein
+
+const scrollVein = document.querySelector(".scroll-vein");
+if (scrollVein) {
+  let ticking = false;
+  const updateScroll = () => {
+    ticking = false;
+    const max = document.documentElement.scrollHeight - window.innerHeight;
+    const ratio = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+    scrollVein.style.setProperty("--scroll", ratio.toFixed(4));
+  };
+  addEventListener("scroll", () => {
+    if (!ticking) {
+      ticking = true;
+      requestAnimationFrame(updateScroll);
+    }
+  }, { passive: true });
+  addEventListener("resize", updateScroll, { passive: true });
+  updateScroll();
+}
 
 // Mobile navigation
 
@@ -36,7 +63,9 @@ sidebar?.addEventListener("click", (event) => {
 matchMedia("(min-width: 961px)").addEventListener("change", (event) => {
   if (event.matches) setNavOpen(false);
 });
-document.querySelector(".sidebar__nav [aria-current='page']")?.scrollIntoView({ block: "center" });
+if (matchMedia("(min-width: 961px)").matches) {
+  document.querySelector(".sidebar__nav [aria-current='page']")?.scrollIntoView({ block: "nearest" });
+}
 
 // Copy buttons: the highlight step's buttons carry the code, the home page's copy their sibling command.
 
@@ -111,6 +140,12 @@ async function openSearch() {
 
 document.querySelector("[data-search-open]")?.addEventListener("click", openSearch);
 dialog?.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
+dialog?.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    dialog.close();
+  }
+});
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && document.body.classList.contains("nav-open")) {
     setNavOpen(false);
