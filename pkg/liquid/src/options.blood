@@ -282,11 +282,15 @@ pub enum LoadedPartial {
 pub shareable service Resolver default Resolver.None {
     fn resolve_var(root: str, props: [str]) -> Option<Value> from {};
     fn apply_var_filter(name: str, root: str, props: [str], args: [FilterArgValue]) -> Option<Value> from {} fails { Error };
+    fn resolve_var_len(root: str, props: [str]) -> Option<u64> from {};
+    fn resolve_var_elem(root: str, props: [str], elem_idx: u64, elem_props: [str]) -> Option<Value> from {};
 }
 
 pub layer Resolver.None: Resolver {
     @inline(always) fn resolve_var(_root: str, _props: [str]) -> Option<Value> { .None }
     @inline(always) fn apply_var_filter(_name: str, _root: str, _props: [str], _args: [FilterArgValue]) -> Option<Value> fails { Error } { .None }
+    @inline(always) fn resolve_var_len(_root: str, _props: [str]) -> Option<u64> { .None }
+    @inline(always) fn resolve_var_elem(_root: str, _props: [str], _elem_idx: u64, _elem_props: [str]) -> Option<Value> { .None }
 }
 
 /// Stateful / host-backed custom filter dispatch (also able to override built-in filters).

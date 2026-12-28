@@ -1,20 +1,11 @@
 namespace bouze
 
-/// Resolve a bare URL string in a sidebar to `{ label, link }` using `collections.urls`.
-priv fn resolve_bare_nav_item(raw_link: str, collections_urls: Option<Node>) -> Node {
+/// Resolve a bare URL string in a sidebar to `{ label, link }` using pre-indexed URL -> title map.
+priv fn resolve_bare_nav_item(raw_link: str, url_titles: Map<str, str>) -> Node {
     let norm = normalize_url(raw_link)
     let title = raw_link.clone()
-    if collections_urls is .Some(urls_obj) {
-        if urls_obj.obj_get(norm) is .Some(item) {
-            if item.obj_get("data") is .Some(data) {
-                if data.obj_get("title") is .Some(t) {
-                    let ts = t.to_display_str()
-                    if !ts.is_empty() {
-                        title = move ts
-                    }
-                }
-            }
-        }
+    if url_titles.lookup(norm) is .Some(t) && !t.is_empty() {
+        title = move t
     }
     let obj = Node.empty_obj()
     obj.obj_set("label", .Str(move title))
@@ -24,14 +15,14 @@ priv fn resolve_bare_nav_item(raw_link: str, collections_urls: Option<Node>) -> 
 
 /// `nav_active`: returns transformed sidebar marking active item (`active: true`) and ancestors (`open: true`),
 /// expanding bare URL strings into `{ label, link }`.
-pub fn nav_active_filter(sidebar: Node, page_url: str, collections_urls: Option<Node>) -> Node {
+pub fn nav_active_filter(sidebar: Node, page_url: str, url_titles: Map<str, str>) -> Node {
     let target = normalize_url(page_url)
     let found_active = false
     match sidebar {
         .List(items) => {
             let out: Vec<Node> = []
             for item in items {
-                let (transformed, _) = nav_active_node(item, target, collections_urls, mut found_active)
+                let (transformed, _) = nav_active_node(item, target, url_titles, mut found_active)
                 out.push(move transformed)
             }
             .List(move out)
@@ -40,10 +31,10 @@ pub fn nav_active_filter(sidebar: Node, page_url: str, collections_urls: Option<
     }
 }
 
-priv fn nav_active_node(node: Node, target: str, collections_urls: Option<Node>, mut found_active: bool) -> (Node, bool) {
+priv fn nav_active_node(node: Node, target: str, url_titles: Map<str, str>, mut found_active: bool) -> (Node, bool) {
     match node {
         .Str(raw_link) => {
-            let obj = resolve_bare_nav_item(raw_link, collections_urls)
+            let obj = resolve_bare_nav_item(raw_link, url_titles)
             let is_act = !found_active && normalize_url(raw_link) == target
             if is_act {
                 found_active = true
@@ -66,7 +57,7 @@ priv fn nav_active_node(node: Node, target: str, collections_urls: Option<Node>,
             if clone.obj_get("items") is .Some(.List(children)) {
                 let new_children: Vec<Node> = []
                 for ch in children {
-                    let (t, hit) = nav_active_node(ch, target, collections_urls, mut found_active)
+                    let (t, hit) = nav_active_node(ch, target, url_titles, mut found_active)
                     if hit {
                         child_active = true
                     }
@@ -91,11 +82,11 @@ pub struct FlatNavLeaf {
     pub node: Node,
 }
 
-priv fn collect_nav_leaves(items: Vec<Node>, parent_gid: u64, mut next_gid: u64, across: bool, collections_urls: Option<Node>, mut out: Vec<FlatNavLeaf>) {
+priv fn collect_nav_leaves(items: Vec<Node>, parent_gid: u64, mut next_gid: u64, across: bool, url_titles: Map<str, str>, mut out: Vec<FlatNavLeaf>) {
     for item in items {
         match item {
             .Str(raw_link) => {
-                let resolved = resolve_bare_nav_item(raw_link, collections_urls)
+                let resolved = resolve_bare_nav_item(raw_link, url_titles)
                 out.push(FlatNavLeaf {
                     link: normalize_url(raw_link),
                     group_id: parent_gid,
@@ -116,7 +107,7 @@ priv fn collect_nav_leaves(items: Vec<Node>, parent_gid: u64, mut next_gid: u64,
                 if item.obj_get("items") is .Some(.List(children)) {
                     let my_gid = next_gid
                     next_gid = next_gid + 1
-                    collect_nav_leaves(children, my_gid, mut next_gid, across, collections_urls, mut out)
+                    collect_nav_leaves(children, my_gid, mut next_gid, across, url_titles, mut out)
                 } else if item.obj_get("link") is .Some(.Str(lnk)) {
                     out.push(FlatNavLeaf {
                         link: normalize_url(lnk),
@@ -131,11 +122,11 @@ priv fn collect_nav_leaves(items: Vec<Node>, parent_gid: u64, mut next_gid: u64,
 }
 
 /// `nav_prev_next`: returns `{ prev, next }` within the same group (or across groups if `across == true`).
-pub fn nav_prev_next_filter(sidebar: Node, page_url: str, across: bool, collections_urls: Option<Node>) -> Node {
+pub fn nav_prev_next_filter(sidebar: Node, page_url: str, across: bool, url_titles: Map<str, str>) -> Node {
     let .List(items) = sidebar else { return .Null }
     let leaves: Vec<FlatNavLeaf> = []
     let next_gid: u64 = 1
-    collect_nav_leaves(items, 0, mut next_gid, across, collections_urls, mut leaves)
+    collect_nav_leaves(items, 0, mut next_gid, across, url_titles, mut leaves)
 
     let target = normalize_url(page_url)
     let found: Option<u64> = .None
@@ -162,12 +153,12 @@ pub fn nav_prev_next_filter(sidebar: Node, page_url: str, across: bool, collecti
 }
 
 /// `nav_breadcrumbs`: path from top-level sidebar item down to active item.
-pub fn nav_breadcrumbs_filter(sidebar: Node, page_url: str, collections_urls: Option<Node>) -> Node {
+pub fn nav_breadcrumbs_filter(sidebar: Node, page_url: str, url_titles: Map<str, str>) -> Node {
     let .List(items) = sidebar else { return Node.empty_list() }
     let target = normalize_url(page_url)
     let trail: Vec<Node> = []
     for item in items {
-        if find_nav_trail(item, target, collections_urls, mut trail) {
+        if find_nav_trail(item, target, url_titles, mut trail) {
             // Reverse trail since find_nav_trail pushes bottom-up
             let ordered: Vec<Node> = []
             let i = trail.len()
@@ -181,11 +172,11 @@ pub fn nav_breadcrumbs_filter(sidebar: Node, page_url: str, collections_urls: Op
     Node.empty_list()
 }
 
-priv fn find_nav_trail(node: Node, target: str, collections_urls: Option<Node>, mut trail: Vec<Node>) -> bool {
+priv fn find_nav_trail(node: Node, target: str, url_titles: Map<str, str>, mut trail: Vec<Node>) -> bool {
     match node {
         .Str(raw_link) => {
             if normalize_url(raw_link) == target {
-                trail.push(resolve_bare_nav_item(raw_link, collections_urls))
+                trail.push(resolve_bare_nav_item(raw_link, url_titles))
                 true
             } else {
                 false
@@ -200,7 +191,7 @@ priv fn find_nav_trail(node: Node, target: str, collections_urls: Option<Node>, 
             }
             if node.obj_get("items") is .Some(.List(children)) {
                 for ch in children {
-                    if find_nav_trail(ch, target, collections_urls, mut trail) {
+                    if find_nav_trail(ch, target, url_titles, mut trail) {
                         trail.push(node.clone())
                         return true
                     }
@@ -213,11 +204,11 @@ priv fn find_nav_trail(node: Node, target: str, collections_urls: Option<Node>, 
 }
 
 /// `nav_flatten`: returns all leaf items in order.
-pub fn nav_flatten_filter(sidebar: Node, collections_urls: Option<Node>) -> Node {
+pub fn nav_flatten_filter(sidebar: Node, url_titles: Map<str, str>) -> Node {
     let .List(items) = sidebar else { return Node.empty_list() }
     let leaves: Vec<FlatNavLeaf> = []
     let next_gid: u64 = 1
-    collect_nav_leaves(items, 0, mut next_gid, false, collections_urls, mut leaves)
+    collect_nav_leaves(items, 0, mut next_gid, false, url_titles, mut leaves)
     let out: Vec<Node> = []
     for lf in move leaves {
         out.push(move lf.node)
@@ -226,14 +217,14 @@ pub fn nav_flatten_filter(sidebar: Node, collections_urls: Option<Node>) -> Node
 }
 
 /// `nav_section`: returns the top-level section containing `page_url`, or Null.
-pub fn nav_section_filter(sidebar: Node, page_url: str, collections_urls: Option<Node>) -> Node {
+pub fn nav_section_filter(sidebar: Node, page_url: str, url_titles: Map<str, str>) -> Node {
     let .List(items) = sidebar else { return .Null }
     let target = normalize_url(page_url)
     for item in items {
         let trail: Vec<Node> = []
-        if find_nav_trail(item, target, collections_urls, mut trail) {
+        if find_nav_trail(item, target, url_titles, mut trail) {
             return match item {
-                .Str(raw) => resolve_bare_nav_item(raw, collections_urls)
+                .Str(raw) => resolve_bare_nav_item(raw, url_titles)
                 other => other.clone()
             }
         }

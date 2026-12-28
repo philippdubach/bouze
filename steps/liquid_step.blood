@@ -14,10 +14,12 @@ pub fn run_liquid_step(
     let encode_opt = if def.with_opts.obj_get("encode") is .Some(.Str(s)) { s } else { "auto" }
     let protect_fences = def.with_opts.obj_get("protect") != .Some(.Str("none"))
 
+    let shared_opts = make_douze_options_with_partials(0u64, ctx, .None)
+
     let workers = effective_workers(ctx.parallelism, files.len(), 32u64)
     if workers <= 1u64 {
         for i in 0..files.len() {
-            process_liquid_file(mut files[i], match_set, encode_opt, protect_fences, scopes, ctx)?
+            process_liquid_file(mut files[i], match_set, encode_opt, protect_fences, shared_opts, scopes, ctx)?
         }
     } else {
         let cl = par_chunk_len(ctx.parallelism, workers, files.len())
@@ -29,7 +31,7 @@ pub fn run_liquid_step(
                 if failed.load(.Relaxed) {
                     return
                 }
-                let r = try { process_liquid_file(mut chunk[j], match_set, encode_opt, protect_fences, scopes, ctx)? }
+                let r = try { process_liquid_file(mut chunk[j], match_set, encode_opt, protect_fences, shared_opts, scopes, ctx)? }
                 if r is .Err(e) {
                     failed.store(true, .Relaxed)
                     let global_i = base + j
@@ -59,6 +61,7 @@ priv fn process_liquid_file(
     match_set: GlobSet,
     encode_opt: str,
     protect_fences: bool,
+    shared_opts: liquid.TemplateOptions,
     scopes: ScopeSet,
     ctx: BuildContext,
 ) fails { BouzeError } {
@@ -80,7 +83,7 @@ priv fn process_liquid_file(
     }
     let is_md = ct == "text/markdown"
     let rendered = try {
-        render_liquid(f.text, scopes, f.metadata, .None, ctx, enc, is_md && protect_fences, [])?
+        render_liquid_opts(f.text, shared_opts, enc, scopes, f.metadata, .None, ctx, is_md && protect_fences, [])?
     } catch {
         e => fail err("liquid: ${f.path}: ${e.msg}")
     }

@@ -320,13 +320,24 @@ priv fn run_highlight_with_loaded(
         }
     } else {
         let cl = par_chunk_len(parallelism, workers, files.len())
+        let worker_pool: std.sync.Mutex<Vec<TmWorker>> = std.sync.Mutex.new([])
         std.tasks.par_for_chunks_mut(mut files, cl, |_, mut chunk| {
-            let worker_opt: Option<TmWorker> = try { tm_worker_new()? }
-            let .Some(worker) = worker_opt else { return }
+            let rented: Option<TmWorker> = worker_pool.with(|mut pool| {
+                try { pool.pop()? }
+            })
+            let worker_opt: Option<TmWorker> = match move rented {
+                .Some(w) => .Some(move w)
+                .None => try { tm_worker_new()? }
+            }
+            let .Some(worker) = move worker_opt else { return }
             for j in 0..chunk.len() {
                 process_highlight_file(mut chunk[j], match_set, eng, mut worker, settings)
             }
+            worker_pool.with(|mut pool| {
+                pool.push(move worker)
+            })
         })
+        let _ = worker_pool.into_inner()
     }
 
     if !opts.stylesheet.is_empty() {

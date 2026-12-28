@@ -12,17 +12,22 @@ priv enum BorrowSource {
     None,
     CtxData,
     GlobalValues,
+    LocalFrame,
+    Resolver,
 }
 
 priv struct ScopeFrame {
     pub entries: Vec<Entry>,
     /// True for `for`, `tablerow`, `include` scopes (where `assign`/`capture` write through to root).
     pub write_through: bool,
-    /// Zero-copy borrowed element into `ctx.data[borrow_root_idx]` (or `options.global_values[borrow_root_idx]`)
-    /// optionally walking `borrow_path` (e.g. `page.tags`) before indexing `[borrow_elem_idx]`.
+    /// Zero-copy borrowed element into `ctx.data[borrow_root_idx]`, `options.global_values[borrow_root_idx]`,
+    /// `st.frames[borrow_root_idx].entries[borrow_entry_idx]`, or `Resolver` (`borrow_root_name`),
+    /// optionally walking `borrow_path` (e.g. `collections.all`) before indexing `[borrow_elem_idx]`.
     pub borrow_source: BorrowSource,
     pub borrow_var: str,
     pub borrow_root_idx: u64,
+    pub borrow_entry_idx: u64,
+    pub borrow_root_name: str,
     pub borrow_path: Vec<str>,
     pub borrow_elem_idx: u64,
 }
@@ -34,6 +39,8 @@ priv fn ScopeFrame.empty(write_through: bool) -> ScopeFrame {
         borrow_source: .None,
         borrow_var: "",
         borrow_root_idx: 0u64,
+        borrow_entry_idx: 0u64,
+        borrow_root_name: "",
         borrow_path: [],
         borrow_elem_idx: 0u64,
     }
@@ -437,6 +444,40 @@ priv fn try_write_filtered_var_with_args(
                     return false
                 }
             }
+            .LocalFrame => {
+                if key_matches(st.frames[i].borrow_var, root, ci) {
+                    let ri = st.frames[i].borrow_root_idx
+                    let eni = st.frames[i].borrow_entry_idx
+                    let ei = st.frames[i].borrow_elem_idx
+                    if ri < i && eni < st.frames[ri].entries.len() {
+                        if walk_borrow_elem_and_emit_filter(
+                            st.frames[ri].entries[eni].value, st.frames[i].borrow_path, 0u64, ei, props, ci,
+                            builtin, filter_name, args, enc, tz, now_sec, mut out, mut st.budget,
+                        )? {
+                            budget_step(mut st.budget)?
+                            return true
+                        }
+                    }
+                    return false
+                }
+            }
+            .Resolver => {
+                if key_matches(st.frames[i].borrow_var, root, ci) {
+                    let ei = st.frames[i].borrow_elem_idx
+                    if Resolver.resolve_var_elem(st.frames[i].borrow_root_name, st.frames[i].borrow_path, ei, props) is .Some(v) {
+                        if Filters.apply_filter(filter_name, v, args)? is .Some(res) {
+                            write_output_val(res, enc, mut out)
+                            budget_step(mut st.budget)?
+                            return true
+                        }
+                        if try_emit_borrowed_filter(builtin, v, args, enc, tz, now_sec, mut out, mut st.budget)? {
+                            budget_step(mut st.budget)?
+                            return true
+                        }
+                    }
+                    return false
+                }
+            }
             .None => {}
         }
         for e in st.frames[i].entries {
@@ -521,7 +562,7 @@ priv fn EvalState.try_write_static_var(
     options: TemplateOptions,
     ctx: TemplateContext,
     mut out: std.text.Builder,
-) -> bool needs { OutputEncoder, Hooks } fails { Error } {
+) -> bool needs { OutputEncoder, Hooks, Resolver } fails { Error } {
     let ci = options.case_insensitive_keys
     let enc = st.enc
     if name == "forloop" && !st.forloops.is_empty() {
@@ -560,6 +601,33 @@ priv fn EvalState.try_write_static_var(
                             return true
                         }
                     }
+                }
+            }
+            .LocalFrame => {
+                if key_matches(st.frames[i].borrow_var, name, ci) {
+                    let ri = st.frames[i].borrow_root_idx
+                    let eni = st.frames[i].borrow_entry_idx
+                    let ei = st.frames[i].borrow_elem_idx
+                    if ri < i && eni < st.frames[ri].entries.len() {
+                        if walk_borrow_elem_and_write(st.frames[ri].entries[eni].value, st.frames[i].borrow_path, 0u64, ei, props, ci, enc, mut out)? {
+                            return true
+                        }
+                    }
+                }
+            }
+            .Resolver => {
+                if key_matches(st.frames[i].borrow_var, name, ci) {
+                    let ei = st.frames[i].borrow_elem_idx
+                    if Resolver.resolve_var_elem(st.frames[i].borrow_root_name, st.frames[i].borrow_path, ei, props) is .Some(v) {
+                        write_output_val(v, enc, mut out)
+                        return true
+                    }
+                    if !props.is_empty() {
+                        if Hooks.on_undefined(props[props.len() - 1])? is .Some(uv) {
+                            write_output_val(uv, enc, mut out)
+                        }
+                    }
+                    return true
                 }
             }
             .None => {}
@@ -875,7 +943,7 @@ priv fn EvalState.try_resolve_static_local(
     ci: bool,
     track_missing: bool,
     mut missing_prop: Option<str>,
-) -> Option<Value> {
+) -> Option<Value> needs { Resolver } {
     if root == "forloop" && !st.forloops.is_empty() {
         return .Some(lookup_forloop_props(st.forloops, st.forloops.len() - 1, props, 0u64))
     }
@@ -917,6 +985,33 @@ priv fn EvalState.try_resolve_static_local(
                             return .Some(move v)
                         }
                     }
+                }
+            }
+            .LocalFrame => {
+                if key_matches(st.frames[i].borrow_var, root, ci) {
+                    let ri = st.frames[i].borrow_root_idx
+                    let eni = st.frames[i].borrow_entry_idx
+                    let ei = st.frames[i].borrow_elem_idx
+                    if ri < i && eni < st.frames[ri].entries.len() {
+                        if walk_borrow_elem_and_resolve(
+                            st.frames[ri].entries[eni].value, st.frames[i].borrow_path, 0u64, ei, props, ci, track_missing, mut missing_prop,
+                        ) is .Some(v) {
+                            return .Some(move v)
+                        }
+                    }
+                }
+            }
+            .Resolver => {
+                if key_matches(st.frames[i].borrow_var, root, ci) {
+                    let ei = st.frames[i].borrow_elem_idx
+                    if Resolver.resolve_var_elem(st.frames[i].borrow_root_name, st.frames[i].borrow_path, ei, props) is .Some(v) {
+                        return .Some(move v)
+                    }
+                    if track_missing && !props.is_empty() {
+                        missing_prop = .Some(props[props.len() - 1].clone())
+                        return .Some(.Undefined)
+                    }
+                    return .Some(.Nil)
                 }
             }
             .None => {}
@@ -1333,6 +1428,56 @@ priv fn compute_loop_bounds(raw_len: u64, start_i64: i64, limit_opt: Option<i64>
     (start_idx, count, next_off)
 }
 
+/// Conservative check whether `stmts` can assign/capture to `target` (or invoke `include`, which shares scope).
+priv fn stmts_writes_var(stmts: [Stmt], target: str, ci: bool) -> bool {
+    for s in stmts {
+        match s {
+            .Assign { name, .. } => {
+                if key_matches(name, target, ci) { return true }
+            }
+            .Capture { name, body } => {
+                if key_matches(name, target, ci) || stmts_writes_var(body, target, ci) { return true }
+            }
+            .Include { .. } => {
+                return true
+            }
+            .If { branches, else_body, .. } => {
+                for br in branches {
+                    if stmts_writes_var(br.body, target, ci) { return true }
+                }
+                if stmts_writes_var(else_body, target, ci) { return true }
+            }
+            .Unless { elsif_branches, body, else_body, .. } => {
+                if stmts_writes_var(body, target, ci) { return true }
+                for br in elsif_branches {
+                    if stmts_writes_var(br.body, target, ci) { return true }
+                }
+                if stmts_writes_var(else_body, target, ci) { return true }
+            }
+            .For { body, else_body, .. } => {
+                if stmts_writes_var(body, target, ci) || stmts_writes_var(else_body, target, ci) { return true }
+            }
+            .TableRow { body, .. } => {
+                if stmts_writes_var(body, target, ci) { return true }
+            }
+            .Case { blocks, .. } => {
+                for bl in blocks {
+                    match bl {
+                        .When { body, .. } | .Else { body } => {
+                            if stmts_writes_var(body, target, ci) { return true }
+                        }
+                    }
+                }
+            }
+            .IfChanged { body } => {
+                if stmts_writes_var(body, target, ci) { return true }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 priv fn eval_for_stmt(
     src: str,
     var_name: str,
@@ -1359,13 +1504,45 @@ priv fn eval_for_stmt(
         ""
     }
 
-    // 1. Zero-copy borrowed fast path for BOTH top-level AND nested arrays in `ctx.data` or `options.global_values`
-    //    (e.g. `for product in products`, `for tag in page.tags`, `for item in Model.Items`)!
+    // 1. Zero-copy borrowed fast path for local frames, `ctx.data`, `options.global_values`, and `Resolver`
+    //    (e.g. `for p in collections.all limit: 50`, `for x in related`, `for tag in page.tags`)!
     let b_src: BorrowSource = .None
     let b_root_idx: u64 = 0u64
+    let b_entry_idx: u64 = 0u64
+    let b_root_name: str = ""
     let b_len: u64 = 0u64
     if collection is .Var { root, static_props, all_static_props, .. } && !root.is_empty() && all_static_props {
-        if !st.has_local(root, ci) {
+        let local_found = false
+        if (root == "forloop" && !st.forloops.is_empty()) || (root == "tablerowloop" && !st.tablerowloops.is_empty()) {
+            local_found = true
+        } else {
+            let fi = st.frames.len()
+            while fi > 0u64 {
+                fi = fi - 1u64
+                if !(st.frames[fi].borrow_source is .None) && key_matches(st.frames[fi].borrow_var, root, ci) {
+                    local_found = true
+                    break
+                }
+                let hit_entry = false
+                for ei in 0..st.frames[fi].entries.len() {
+                    if key_matches(st.frames[fi].entries[ei].key, root, ci) {
+                        local_found = true
+                        hit_entry = true
+                        if !stmts_writes_var(body, root, ci) {
+                            if walk_to_array_len(st.frames[fi].entries[ei].value, static_props, 0u64, ci) is .Some(alen) {
+                                b_src = .LocalFrame
+                                b_root_idx = fi
+                                b_entry_idx = ei
+                                b_len = alen
+                            }
+                        }
+                        break
+                    }
+                }
+                if hit_entry { break }
+            }
+        }
+        if !local_found {
             if !st.is_render_isolated {
                 if ctx_lookup_data_idx(ctx, root, ci) is .Some(di) {
                     if walk_to_array_len(ctx.data[di].value, static_props, 0u64, ci) is .Some(alen) {
@@ -1385,6 +1562,13 @@ priv fn eval_for_stmt(
                         }
                         break
                     }
+                }
+            }
+            if b_src is .None && !st.is_render_isolated {
+                if Resolver.resolve_var_len(root, static_props) is .Some(alen) {
+                    b_src = .Resolver
+                    b_root_name = root.clone()
+                    b_len = alen
                 }
             }
         }
@@ -1421,6 +1605,8 @@ priv fn eval_for_stmt(
             borrow_source: b_src,
             borrow_var: var_name.clone(),
             borrow_root_idx: b_root_idx,
+            borrow_entry_idx: b_entry_idx,
+            borrow_root_name: move b_root_name,
             borrow_path: move b_path,
             borrow_elem_idx: 0u64,
         })
@@ -1482,6 +1668,8 @@ priv fn eval_for_stmt(
             borrow_source: .None,
             borrow_var: "",
             borrow_root_idx: 0u64,
+            borrow_entry_idx: 0u64,
+            borrow_root_name: "",
             borrow_path: [],
             borrow_elem_idx: 0u64,
         })
@@ -1563,6 +1751,8 @@ priv fn eval_for_stmt(
         borrow_source: .None,
         borrow_var: "",
         borrow_root_idx: 0u64,
+        borrow_entry_idx: 0u64,
+        borrow_root_name: "",
         borrow_path: [],
         borrow_elem_idx: 0u64,
     })
@@ -1706,6 +1896,8 @@ priv fn eval_tablerow_stmt(
         borrow_source: .None,
         borrow_var: "",
         borrow_root_idx: 0u64,
+        borrow_entry_idx: 0u64,
+        borrow_root_name: "",
         borrow_path: [],
         borrow_elem_idx: 0u64,
     })
@@ -2006,6 +2198,7 @@ priv fn exec_render_template(
             if !st.has_local(root, ci) {
                 let b_src: BorrowSource = .None
                 let b_root_idx: u64 = 0u64
+                let b_root_name: str = ""
                 let b_len: u64 = 0u64
                 if !st.is_render_isolated {
                     if ctx_lookup_data_idx(ctx, root, ci) is .Some(di) {
@@ -2028,6 +2221,13 @@ priv fn exec_render_template(
                         }
                     }
                 }
+                if b_src is .None && !st.is_render_isolated {
+                    if Resolver.resolve_var_len(root, static_props) is .Some(alen) {
+                        b_src = .Resolver
+                        b_root_name = root.clone()
+                        b_len = alen
+                    }
+                }
                 if !(b_src is .None) {
                     if b_len == 0u64 {
                         return
@@ -2041,6 +2241,8 @@ priv fn exec_render_template(
                         borrow_source: b_src,
                         borrow_var: var_name.clone(),
                         borrow_root_idx: b_root_idx,
+                        borrow_entry_idx: 0u64,
+                        borrow_root_name: move b_root_name,
                         borrow_path: move b_path,
                         borrow_elem_idx: 0u64,
                     }

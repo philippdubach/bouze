@@ -118,6 +118,12 @@ pub struct BuildContext {
     /// O(1) URL -> index lookup tables per collection signature (indexed Vec so lookups borrow without cloning).
     pub collection_indices: Vec<Map<str, u64>>,
     pub collection_index_ids: Map<str, u64>,
+    /// O(1) normalized URL -> page title map populated once after `collect` (avoids cloning `collections.urls` in `nav_*`).
+    pub collection_url_titles: Map<str, str>,
+    /// Prebuilt inverted tag index for O(tags) `{{ collections | related: N }}` lookups without cloning `collections`.
+    pub related_index: RelatedIndex,
+    /// Precomputed HTML excerpts keyed by `inputPath`, populated lazily when templates use `excerpt`.
+    pub excerpt_cache: Map<str, str>,
     /// Redirect rules produced by the `redirects` step (for `check-links`).
     pub redirect_froms: Vec<str>,
     pub redirect_prefixes: Vec<str>,

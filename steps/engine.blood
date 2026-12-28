@@ -144,6 +144,9 @@ pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Fs, std.sys
         source_texts: Map.new(),
         collection_indices: [],
         collection_index_ids: Map.new(),
+        collection_url_titles: Map.new(),
+        related_index: RelatedIndex.empty(),
+        excerpt_cache: Map.new(),
         redirect_froms: [],
         redirect_prefixes: [],
     }
@@ -185,13 +188,19 @@ pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Fs, std.sys
         }
         let step_timer = std.time.Timer.start()
 
-        // Merge scopes from needs (earlier `needs` in list have higher precedence, merged over base_scopes)
+        // Merge scopes from needs (earlier `needs` in list have higher precedence, merged over base_scopes).
+        // Move `step_scopes[dep_i]` without cloning when this step is its last consumer.
         let scopes = base_scopes.clone()
         let k = def.needs.len()
         while k > 0 {
             k = k - 1
             if name_to_idx.lookup(def.needs[k]) is .Some(dep_i) {
-                scopes.merge_over(step_scopes[dep_i])
+                if remaining_consumers[dep_i] == 1u64 {
+                    let moved_sc = std.mem.replace(mut step_scopes[dep_i], ScopeSet.empty())
+                    scopes.merge_over_move(move moved_sc)
+                } else {
+                    scopes.merge_over(step_scopes[dep_i])
+                }
             }
         }
 
@@ -229,7 +238,13 @@ pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Fs, std.sys
                 "collect" => {
                     res = run_collect_step(def, step_files[bdep], scopes, ctx)?
                     if res.site_scope is .Some(ss) {
-                        index_collected_lists(ss.values, mut ctx.collection_indices, mut ctx.collection_index_ids)
+                        index_collected_lists(
+                            ss.values,
+                            mut ctx.collection_indices,
+                            mut ctx.collection_index_ids,
+                            mut ctx.collection_url_titles,
+                            mut ctx.related_index,
+                        )
                     }
                 }
                 "redirects" => {
@@ -315,13 +330,20 @@ pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Fs, std.sys
                 "collect" => {
                     res = run_collect_step(def, incoming, scopes, ctx)?
                     if res.site_scope is .Some(ss) {
-                        index_collected_lists(ss.values, mut ctx.collection_indices, mut ctx.collection_index_ids)
+                        index_collected_lists(
+                            ss.values,
+                            mut ctx.collection_indices,
+                            mut ctx.collection_index_ids,
+                            mut ctx.collection_url_titles,
+                            mut ctx.related_index,
+                        )
                     }
                 }
                 "paginate" => {
                     res = run_paginate_step(def, move incoming, scopes, ctx)?
                 }
                 "liquid" => {
+                    ensure_excerpt_cache(mut ctx, incoming)
                     res = run_liquid_step(def, move incoming, scopes, ctx)?
                 }
                 "check-markdown" => {
@@ -340,6 +362,7 @@ pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Fs, std.sys
                     res = run_highlight_step_ctx(def, move incoming, ctx)?
                 }
                 "layout" => {
+                    ensure_excerpt_cache(mut ctx, incoming)
                     res = run_layout_step(def, move incoming, scopes, ctx)?
                 }
                 "links" => {
@@ -496,11 +519,39 @@ priv fn index_collected_lists(
     values: Node,
     mut indices: Vec<Map<str, u64>>,
     mut index_ids: Map<str, u64>,
+    mut url_titles: Map<str, str>,
+    mut related_index: RelatedIndex,
 ) {
     let .Obj(top_entries) = values else { return }
     for te in top_entries {
+        if te.key == "collections" && te.value is .Obj(_) {
+            related_index = RelatedIndex.from_collections(te.value)
+        }
         if te.value is .Obj(colls) {
             for ce in colls {
+                if ce.key == "urls" {
+                    if ce.value is .Obj(url_entries) {
+                        for ue in url_entries {
+                            if ue.value is .Obj(fields) {
+                                for f in fields {
+                                    if f.key == "data" && f.value is .Obj(dfields) {
+                                        for df in dfields {
+                                            if df.key == "title" {
+                                                let ts = df.value.to_display_str()
+                                                if !ts.is_empty() {
+                                                    url_titles.insert(ue.key.clone(), move ts)
+                                                }
+                                                break
+                                            }
+                                        }
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    continue
+                }
                 if ce.value is .List(items) && !items.is_empty() {
                     let sig = collection_sig(items)
                     if !index_ids.contains(sig) {
@@ -518,5 +569,67 @@ priv fn index_collected_lists(
                 }
             }
         }
+    }
+}
+
+/// Lazily precompute HTML excerpts for every source document in parallel when any include or file uses `excerpt`.
+/// Zero cost on sites that never call the `excerpt` filter.
+priv fn ensure_excerpt_cache(
+    mut ctx: BuildContext,
+    files: Vec<VirtualFile>,
+) needs { std.tasks.Tasks } {
+    if !ctx.excerpt_cache.is_empty() || ctx.source_texts.is_empty() {
+        return
+    }
+    let uses_excerpt = false
+    for inc in ctx.parsed_includes {
+        if inc.has_liquid && (inc.body.contains("| excerpt") || inc.body.contains("|excerpt")) {
+            uses_excerpt = true
+            break
+        }
+    }
+    if !uses_excerpt {
+        for f in files {
+            if !f.is_binary && has_liquid_syntax(f.text) && (f.text.contains("| excerpt") || f.text.contains("|excerpt")) {
+                uses_excerpt = true
+                break
+            }
+        }
+    }
+    if !uses_excerpt {
+        return
+    }
+
+    let keys: Vec<str> = Vec.with_capacity(ctx.source_texts.len())
+    for k in ctx.source_texts.keys_view() {
+        keys.push(k.clone())
+    }
+    let n = keys.len()
+    let workers = effective_workers(ctx.parallelism, n, 32u64)
+    if workers <= 1u64 {
+        for k in keys {
+            if ctx.source_texts.lookup(k) is .Some(raw) {
+                ctx.excerpt_cache.insert(k.clone(), compute_excerpt_from_source(raw))
+            }
+        }
+        return
+    }
+
+    let excerpts: Vec<str> = Vec.with_capacity(n)
+    for _ in 0..n {
+        excerpts.push("")
+    }
+    let cl = par_chunk_len(ctx.parallelism, workers, n)
+    std.tasks.par_for_chunks_mut(mut excerpts, cl, |chunk_idx, mut chunk| {
+        let base = chunk_idx * cl
+        for j in 0..chunk.len() {
+            let gi = base + j
+            if ctx.source_texts.lookup(keys[gi]) is .Some(raw) {
+                chunk[j] = compute_excerpt_from_source(raw)
+            }
+        }
+    })
+    for i in 0..n {
+        ctx.excerpt_cache.insert(keys[i].clone(), excerpts[i].clone())
     }
 }

@@ -597,6 +597,8 @@ priv fn render_styled_line(
     line_marker: str,
     inline_spans: [InlineMarkerSpan],
     settings: HighlightSettings,
+    eng: TmEngine,
+    style_table: [TmStyleCached],
 ) {
     if text.is_empty() { return }
     let raw_bytes = std.bytes.of_str(text)
@@ -624,13 +626,19 @@ priv fn render_styled_line(
             let s = if tok.start > pos { tok.start } else { pos }
             let e = if tok.end <= text.len() { tok.end } else { text.len() }
             if e <= s { continue }
-            let css = if adjust {
-                adjust_styles_for_marker(tok.styles, line_marker, settings)
-            } else {
-                tok.css.clone()
-            }
             out.push_str("<span style=\"")
-            out.push_str(css)
+            if adjust {
+                let adj = if tok.style_id == 0u64 {
+                    adjust_styles_for_marker(eng.plain_styles, line_marker, settings)
+                } else {
+                    adjust_styles_for_marker(style_table[tok.style_id - 1u64].styles, line_marker, settings)
+                }
+                out.push_str(adj)
+            } else if tok.style_id == 0u64 {
+                out.push_str(eng.plain_css)
+            } else {
+                out.push_str(style_table[tok.style_id - 1u64].css)
+            }
             out.push_str("\">")
             push_html_encoded_attr_bytes(mut out, raw_bytes[s..e])
             out.push_str("</span>")
@@ -674,13 +682,19 @@ priv fn render_styled_line(
                 push_html_encoded_attr_bytes(mut out, raw_bytes[cur..s])
             }
             if e > s {
-                let css = if adjust {
-                    adjust_styles_for_marker(tok.styles, active_marker, settings)
-                } else {
-                    tok.css.clone()
-                }
                 out.push_str("<span style=\"")
-                out.push_str(css)
+                if adjust {
+                    let adj = if tok.style_id == 0u64 {
+                        adjust_styles_for_marker(eng.plain_styles, active_marker, settings)
+                    } else {
+                        adjust_styles_for_marker(style_table[tok.style_id - 1u64].styles, active_marker, settings)
+                    }
+                    out.push_str(adj)
+                } else if tok.style_id == 0u64 {
+                    out.push_str(eng.plain_css)
+                } else {
+                    out.push_str(style_table[tok.style_id - 1u64].css)
+                }
                 out.push_str("\">")
                 push_html_encoded_attr_bytes(mut out, raw_bytes[s..e])
                 out.push_str("</span>")
@@ -978,7 +992,7 @@ pub fn render_highlighted_code_block(
         }
 
         let toks: [TmToken] = if li < line_tokens.len() { line_tokens[li].view_of() } else { [] }
-        render_styled_line(mut out, lines[li].text, toks, best_marker, inline_spans, settings)
+        render_styled_line(mut out, lines[li].text, toks, best_marker, inline_spans, settings, eng, worker.style_table.view_of())
 
         out.push_str("</span>\n")
 

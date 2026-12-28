@@ -57,6 +57,32 @@ pub fn node_to_liquid(move n: Node) -> liquid.Value {
     }
 }
 
+/// Convert a borrowed Douze `Node` directly to a `liquid.Value` without cloning an intermediate `Node`.
+pub fn node_to_liquid_borrowed(n: Node) -> liquid.Value {
+    match n {
+        .Null => .Nil
+        .Bool(b) => .Bool(b)
+        .Int(v) => .Int(v)
+        .Float(f) => .Float(f)
+        .Str(s) => .Str(s.clone())
+        .Date(dt) => .Date(liquid.DateTime.from_unix(dt.unix_sec, dt.offset_sec))
+        .List(xs) => {
+            let out: Vec<liquid.Value> = Vec.with_capacity(xs.len())
+            for x in xs {
+                out.push(node_to_liquid_borrowed(x))
+            }
+            .Array(move out)
+        }
+        .Obj(es) => {
+            let out: Vec<liquid.Entry> = Vec.with_capacity(es.len())
+            for e in es {
+                out.push(liquid.Entry { key: e.key.clone(), value: node_to_liquid_borrowed(e.value) })
+            }
+            .Object(move out)
+        }
+    }
+}
+
 /// Convert a `liquid.Value` back to a Douze `Node`.
 pub fn liquid_to_node(v: liquid.Value) -> Node {
     match v {
@@ -105,7 +131,7 @@ priv fn liquid_val_to_value(move lv: LiquidVal) -> liquid.Value {
     }
 }
 
-/// Douze `Resolver` service plugging zero-copy `ScopeSet` lookups and O(1) collection neighbor lookup into `pkg/liquid`.
+/// Douze `Resolver` service plugging zero-copy `ScopeSet` lookups and O(1) collection neighbor/related lookup into `pkg/liquid`.
 priv layer DouzeResolver(
     scopes: ScopeSet,
     meta: Metadata,
@@ -152,7 +178,46 @@ priv layer DouzeResolver(
                 }
             }
         }
+        if name == "related" && root == "collections" && props.is_empty() && !ctx.related_index.page_urls.is_empty() {
+            let limit: i64 = 5i64
+            for a in args {
+                if a.name.is_empty() {
+                    if !a.value.is_strict_nil() {
+                        limit = liquid_to_node(a.value).as_i64() ?? 5i64
+                    }
+                    break
+                }
+            }
+            if limit <= 0i64 {
+                return .Some(.Array([]))
+            }
+            let url = match scopes.resolve(meta, "url", fallback) {
+                .Some(.Str(u)) => normalize_url(u)
+                _ => ""
+            }
+            let names: Vec<str> = match scopes.resolve(meta, "tags", fallback) {
+                .Some(tn) => taxonomy_names(tn)
+                .None => []
+            }
+            let ids = ctx.related_index.find_ids(url, names.view_of(), limit)
+            let out: Vec<liquid.Value> = Vec.with_capacity(ids.len())
+            for pid in ids {
+                out.push(node_to_liquid_borrowed(ctx.related_index.page_items[pid]))
+            }
+            return .Some(.Array(move out))
+        }
         .None
+    }
+
+    fn resolve_var_len(root: str, props: [str]) -> Option<u64> {
+        scopes.resolve_list_len_borrowed(meta, root, props, fallback)
+    }
+
+    fn resolve_var_elem(root: str, props: [str], elem_idx: u64, elem_props: [str]) -> Option<liquid.Value> {
+        match scopes.resolve_list_elem_props_borrowed(meta, root, props, elem_idx, elem_props, fallback) {
+            .Some(n) => .Some(node_to_liquid(move n))
+            .None => .None
+        }
     }
 }
 
@@ -226,14 +291,79 @@ priv fn make_douze_options(
     opts
 }
 
-/// Render a Liquid template string with optional extra local variables (e.g. `content` for layouts).
-pub fn render_liquid(
+/// Build one reusable `liquid.TemplateOptions` per step with all pre-parsed `_includes/` ASTs
+/// registered in `options.parsed_partials` so `{% include %}` / `{% render %}` borrow ASTs with zero cloning.
+pub fn make_douze_options_with_partials(
+    cap_hint: u64,
+    ctx: BuildContext,
+    enc: EncoderKind,
+) -> liquid.TemplateOptions {
+    let opts = make_douze_options(cap_hint, ctx, enc)
+    let keys = ctx.parsed_include_idx.keys_view()
+    // Pass 1: exact names (and leading-slash aliases)
+    for key in keys {
+        if ctx.parsed_include_idx.lookup(key) is .Some(pidx) {
+            let tmpl = if ctx.parsed_includes[pidx].has_liquid {
+                ctx.parsed_includes[pidx].template.clone()
+            } else {
+                liquid.Template.plain_text(ctx.parsed_includes[pidx].body.clone())
+            }
+            opts.parsed_partials.insert(key.clone(), tmpl.clone())
+            if !key.starts_with("/") {
+                opts.parsed_partials.insert("/$key", move tmpl)
+            }
+        }
+    }
+    // Pass 2: extensionless `.liquid` aliases (higher precedence than `.html`, matching `find_parsed_include_idx`)
+    for key in keys {
+        if key.ends_with(".liquid") && key.len() > 7u64 {
+            let stem = key[0..key.len() - 7u64].clone()
+            if !opts.parsed_partials.contains(stem) {
+                if ctx.parsed_include_idx.lookup(key) is .Some(pidx) {
+                    let tmpl = if ctx.parsed_includes[pidx].has_liquid {
+                        ctx.parsed_includes[pidx].template.clone()
+                    } else {
+                        liquid.Template.plain_text(ctx.parsed_includes[pidx].body.clone())
+                    }
+                    opts.parsed_partials.insert(stem.clone(), tmpl.clone())
+                    if !stem.starts_with("/") && !opts.parsed_partials.contains("/$stem") {
+                        opts.parsed_partials.insert("/$stem", move tmpl)
+                    }
+                }
+            }
+        }
+    }
+    // Pass 3: extensionless `.html` aliases
+    for key in keys {
+        if key.ends_with(".html") && key.len() > 5u64 {
+            let stem = key[0..key.len() - 5u64].clone()
+            if !opts.parsed_partials.contains(stem) {
+                if ctx.parsed_include_idx.lookup(key) is .Some(pidx) {
+                    let tmpl = if ctx.parsed_includes[pidx].has_liquid {
+                        ctx.parsed_includes[pidx].template.clone()
+                    } else {
+                        liquid.Template.plain_text(ctx.parsed_includes[pidx].body.clone())
+                    }
+                    opts.parsed_partials.insert(stem.clone(), tmpl.clone())
+                    if !stem.starts_with("/") && !opts.parsed_partials.contains("/$stem") {
+                        opts.parsed_partials.insert("/$stem", move tmpl)
+                    }
+                }
+            }
+        }
+    }
+    opts
+}
+
+/// Render a Liquid template string using a shared pre-populated `liquid.TemplateOptions`.
+pub fn render_liquid_opts(
     src: str,
+    opts: liquid.TemplateOptions,
+    enc: EncoderKind,
     scopes: ScopeSet,
     meta: Metadata,
     fallback: Option<Node>,
     ctx: BuildContext,
-    enc: EncoderKind,
     protect_fences: bool,
     extra_locals: Vec<(str, LiquidVal)>,
 ) -> RenderResult fails { BouzeError } {
@@ -248,8 +378,8 @@ pub fn render_liquid(
         return RenderResult { output: src.clone(), captured: Node.empty_obj() }
     }
     let tmpl = parse_douze_liquid(work_src)?
-    let opts = make_douze_options(src.len() + 64u64, ctx, enc)
     let lctx = liquid.TemplateContext.new()
+    lctx.encoder = .Some(map_encoder(enc))
     for pair in extra_locals {
         lctx.set_value(pair.0, liquid_val_to_value(pair.1.clone()))
     }
@@ -276,18 +406,31 @@ pub fn render_liquid(
     RenderResult { output: final_out, captured: final_captured }
 }
 
-/// Render an already-parsed `liquid.Template` AST without re-tokenizing/re-parsing per page.
-pub fn render_parsed_liquid(
-    tmpl: liquid.Template,
-    cap_hint: u64,
+/// Render a Liquid template string with optional extra local variables (e.g. `content` for layouts).
+pub fn render_liquid(
+    src: str,
     scopes: ScopeSet,
     meta: Metadata,
     fallback: Option<Node>,
     ctx: BuildContext,
     enc: EncoderKind,
+    protect_fences: bool,
+    extra_locals: Vec<(str, LiquidVal)>,
+) -> RenderResult fails { BouzeError } {
+    let opts = make_douze_options_with_partials(src.len() + 64u64, ctx, enc)
+    render_liquid_opts(src, opts, enc, scopes, meta, fallback, ctx, protect_fences, extra_locals)?
+}
+
+/// Render an already-parsed `liquid.Template` AST using a shared `liquid.TemplateOptions` (zero AST cloning).
+pub fn render_parsed_liquid_opts(
+    tmpl: liquid.Template,
+    opts: liquid.TemplateOptions,
+    scopes: ScopeSet,
+    meta: Metadata,
+    fallback: Option<Node>,
+    ctx: BuildContext,
     move extra_locals: Vec<(str, LiquidVal)>,
 ) -> RenderResult fails { BouzeError } {
-    let opts = make_douze_options(cap_hint, ctx, enc)
     let lctx = liquid.TemplateContext.new()
     for pair in move extra_locals {
         lctx.set_value(pair.0, liquid_val_to_value(move pair.1))
@@ -311,6 +454,21 @@ pub fn render_parsed_liquid(
         captured.obj_set(e.key, .Str(e.value.to_liquid_str()))
     }
     RenderResult { output, captured }
+}
+
+/// Render an already-parsed `liquid.Template` AST without re-tokenizing/re-parsing per page.
+pub fn render_parsed_liquid(
+    tmpl: liquid.Template,
+    cap_hint: u64,
+    scopes: ScopeSet,
+    meta: Metadata,
+    fallback: Option<Node>,
+    ctx: BuildContext,
+    enc: EncoderKind,
+    move extra_locals: Vec<(str, LiquidVal)>,
+) -> RenderResult fails { BouzeError } {
+    let opts = make_douze_options_with_partials(cap_hint, ctx, enc)
+    render_parsed_liquid_opts(tmpl, opts, scopes, meta, fallback, ctx, move extra_locals)?
 }
 
 test "liquid parser basic" {
@@ -350,6 +508,9 @@ test "liquid eval end to end" {
         source_texts: Map.new(),
         collection_indices: [],
         collection_index_ids: Map.new(),
+        collection_url_titles: Map.new(),
+        related_index: RelatedIndex.empty(),
+        excerpt_cache: Map.new(),
         redirect_froms: [],
         redirect_prefixes: [],
     }
@@ -401,6 +562,9 @@ test "liquid douze host integration: custom filters, pre-parsed includes, and fe
         source_texts: Map.new(),
         collection_indices: [],
         collection_index_ids: Map.new(),
+        collection_url_titles: Map.new(),
+        related_index: RelatedIndex.empty(),
+        excerpt_cache: Map.new(),
         redirect_froms: [],
         redirect_prefixes: [],
     }

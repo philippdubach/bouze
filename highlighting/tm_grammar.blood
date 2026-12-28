@@ -570,12 +570,225 @@ priv fn push_normalized_class_body(body: str, mut out: std.bytes.Bytes) {
     }
 }
 
+/// Check whether an Oniguruma pattern contains constructs where renumbering capturing groups
+/// could change semantics (backreferences, named captures, branch reset `(?|...)`, or `(?x)` free-spacing).
+priv fn pattern_blocks_capture_strip(pat: str) -> bool {
+    let raw = std.bytes.of_str(pat)
+    let n = raw.len()
+    let i: u64 = 0
+    let in_class = false
+    while i < n {
+        let ch = raw[i]
+        if ch == '\\' && i + 1 < n {
+            let nxt = raw[i + 1]
+            if !in_class {
+                if (nxt >= '1' && nxt <= '9') || nxt == 'k' || nxt == 'g' {
+                    return true
+                }
+            }
+            i = i + 2
+            continue
+        }
+        if ch == '[' && !in_class {
+            in_class = true
+            i = i + 1
+            if i < n && raw[i] == '^' { i = i + 1 }
+            if i < n && raw[i] == ']' { i = i + 1 }
+            continue
+        }
+        if in_class {
+            if ch == '[' && i + 1 < n && raw[i + 1] == ':' {
+                let end_p: Option<u64> = try { pat.find_from(":]", i + 2)? }
+                if end_p is .Some(ep) {
+                    i = ep + 2
+                    continue
+                }
+            }
+            if ch == ']' {
+                in_class = false
+            }
+            i = i + 1
+            continue
+        }
+        if ch == '(' && i + 1 < n && raw[i + 1] == '?' {
+            if i + 2 < n {
+                let c2 = raw[i + 2]
+                if c2 == '#' {
+                    // Inline comment (?#...)
+                    i = i + 3
+                    while i < n {
+                        if raw[i] == '\\' && i + 1 < n {
+                            i = i + 2
+                            continue
+                        }
+                        if raw[i] == ')' {
+                            i = i + 1
+                            break
+                        }
+                        i = i + 1
+                    }
+                    continue
+                }
+                if c2 == '|' || c2 == '\'' || c2 == 'P' {
+                    return true
+                }
+                if c2 == '<' && i + 3 < n && raw[i + 3] != '=' && raw[i + 3] != '!' {
+                    // Named capture (?<name>...)
+                    return true
+                }
+                // Check inline flags (?...x...)
+                let j = i + 2
+                while j < n {
+                    let fc = raw[j]
+                    if fc == ':' || fc == ')' { break }
+                    if fc == 'x' { return true }
+                    if (fc >= 'a' && fc <= 'z') || (fc >= 'A' && fc <= 'Z') || fc == '-' {
+                        j = j + 1
+                    } else {
+                        break
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    false
+}
+
+/// Rewrite unused capturing groups `(...)` to non-capturing `(?:...)` and remap `TmCapture.group` indices.
+/// Returns `(rewritten_pattern, needs_subcaptures)` so grammars like JS/TS/HTML with 400-900 unused groups
+/// compile down to only the 0-5 groups actually referenced by capture scopes.
+pub fn strip_unused_captures(pat: str, mut captures: Vec<TmCapture>, preserve_for_backref: bool) -> (str, bool) {
+    if pat.is_empty() || preserve_for_backref || pattern_blocks_capture_strip(pat) {
+        return (pat.clone(), true)
+    }
+
+    let used: Set<u64> = Set.new()
+    let has_pos_used = false
+    for cap in captures {
+        if cap.group > 0u64 {
+            let _ = used.insert(cap.group)
+            has_pos_used = true
+        }
+    }
+
+    let raw = std.bytes.of_str(pat)
+    let n = raw.len()
+    let out = std.bytes.Bytes.with_capacity(n + 64)
+    let remap: Map<u64, u64> = Map.new()
+    let orig_grp: u64 = 0
+    let new_grp: u64 = 0
+    let i: u64 = 0
+    let class_depth: u64 = 0
+    let seg: u64 = 0
+
+    while i < n {
+        let ch = raw[i]
+        if ch == '\\' && i + 1 < n {
+            i = i + 2
+            continue
+        }
+        if class_depth > 0u64 {
+            if ch == '[' && i + 1 < n && raw[i + 1] == ':' {
+                let end_p: Option<u64> = try { pat.find_from(":]", i + 2)? }
+                if end_p is .Some(ep) {
+                    i = ep + 2
+                    continue
+                }
+            }
+            if ch == '&' && i + 2 < n && raw[i + 1] == '&' && raw[i + 2] == '[' {
+                class_depth = class_depth + 1
+                i = i + 3
+                if i < n && raw[i] == '^' { i = i + 1 }
+                if i < n && raw[i] == ']' { i = i + 1 }
+                continue
+            }
+            if ch == ']' {
+                class_depth = class_depth - 1
+            }
+            i = i + 1
+            continue
+        }
+        if ch == '[' {
+            class_depth = 1u64
+            i = i + 1
+            if i < n && raw[i] == '^' { i = i + 1 }
+            if i < n && raw[i] == ']' { i = i + 1 }
+            continue
+        }
+        if ch == '(' {
+            if i + 1 < n && raw[i + 1] == '?' {
+                if i + 2 < n && raw[i + 2] == '#' {
+                    i = i + 3
+                    while i < n {
+                        if raw[i] == '\\' && i + 1 < n {
+                            i = i + 2
+                            continue
+                        }
+                        if raw[i] == ')' {
+                            i = i + 1
+                            break
+                        }
+                        i = i + 1
+                    }
+                    continue
+                }
+                i = i + 2
+                continue
+            }
+            orig_grp = orig_grp + 1
+            if has_pos_used && used.contains(orig_grp) {
+                new_grp = new_grp + 1
+                remap.insert(orig_grp, new_grp)
+                i = i + 1
+                continue
+            }
+            // Rewrite `(` -> `(?:`
+            if i > seg {
+                out.push_bytes(raw[seg..i])
+            }
+            out.push_str("(?:")
+            seg = i + 1
+            i = i + 1
+            continue
+        }
+        i = i + 1
+    }
+
+    if seg == 0u64 {
+        // No unused capturing groups found; return original pattern without reallocation.
+        return (pat.clone(), new_grp > 0u64)
+    }
+    if seg < n {
+        out.push_bytes(raw[seg..n])
+    }
+
+    if has_pos_used {
+        for ci in 0..captures.len() {
+            let g = captures[ci].group
+            if g > 0u64 {
+                if remap.lookup(g) is .Some(ng) {
+                    captures[ci].group = ng
+                } else {
+                    // Unreachable group (never existed in pattern)
+                    captures[ci].group = new_grp + 1000u64
+                }
+            }
+        }
+    }
+
+    (out.to_str() ?? pat.clone(), new_grp > 0u64)
+}
+
+pub const TM_RX_UNCOMPILED: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
 /// Pre-compiled TextMate regex with up to 4 anchor variants `(allow_a, allow_g)`.
 pub struct TmCompiledRegex {
     pub raw: str,
     pub has_a: bool,
     pub has_g: bool,
     pub has_backref: bool,
+    pub need_captures: bool,
     // Variants: [allow_a=true & allow_g=true, allow_a=false & allow_g=true, allow_a=true & allow_g=false, allow_a=false & allow_g=false]
     // When !has_a && !has_g, only slot 0 is populated.
     pub m_tt: Option<regex.PcreMatcher>,
@@ -590,6 +803,7 @@ pub fn tm_compiled_regex_empty() -> TmCompiledRegex {
         has_a: false,
         has_g: false,
         has_backref: false,
+        need_captures: false,
         m_tt: .None,
         m_ft: .None,
         m_tf: .None,
@@ -597,18 +811,22 @@ pub fn tm_compiled_regex_empty() -> TmCompiledRegex {
     }
 }
 
-priv fn try_compile_pcre(norm: str) -> Option<regex.PcreMatcher> {
+priv fn try_compile_pcre(norm: str, need_captures: bool) -> Option<regex.PcreMatcher> {
     let opts = regex.PcreOptions {
         case_insensitive: false,
         multi_line: true,
         dot_all: false,
         crlf: false,
-        need_captures: true,
+        need_captures: need_captures,
     }
     try { regex.compile_pcre_with(norm, opts)? }
 }
 
 pub fn tm_compile_regex(raw: str, check_backref: bool) -> TmCompiledRegex {
+    tm_compile_regex_opts(raw, check_backref, true)
+}
+
+pub fn tm_compile_regex_opts(raw: str, check_backref: bool, need_captures: bool) -> TmCompiledRegex {
     if raw.is_empty() {
         return tm_compiled_regex_empty()
     }
@@ -620,6 +838,7 @@ pub fn tm_compile_regex(raw: str, check_backref: bool) -> TmCompiledRegex {
             has_a: false,
             has_g: false,
             has_backref: true,
+            need_captures: need_captures,
             m_tt: .None,
             m_ft: .None,
             m_tf: .None,
@@ -627,15 +846,16 @@ pub fn tm_compile_regex(raw: str, check_backref: bool) -> TmCompiledRegex {
         }
     }
     let info = scan_onig_anchors(raw)
-    let m_tt: Option<regex.PcreMatcher> = try_compile_pcre(normalize_onig_pattern(raw, true, true))
-    let m_ft: Option<regex.PcreMatcher> = if info.has_a { try_compile_pcre(normalize_onig_pattern(raw, false, true)) } else { .None }
-    let m_tf: Option<regex.PcreMatcher> = if info.has_g { try_compile_pcre(normalize_onig_pattern(raw, true, false)) } else { .None }
-    let m_ff: Option<regex.PcreMatcher> = if info.has_a && info.has_g { try_compile_pcre(normalize_onig_pattern(raw, false, false)) } else { .None }
+    let m_tt: Option<regex.PcreMatcher> = try_compile_pcre(normalize_onig_pattern(raw, true, true), need_captures)
+    let m_ft: Option<regex.PcreMatcher> = if info.has_a { try_compile_pcre(normalize_onig_pattern(raw, false, true), need_captures) } else { .None }
+    let m_tf: Option<regex.PcreMatcher> = if info.has_g { try_compile_pcre(normalize_onig_pattern(raw, true, false), need_captures) } else { .None }
+    let m_ff: Option<regex.PcreMatcher> = if info.has_a && info.has_g { try_compile_pcre(normalize_onig_pattern(raw, false, false), need_captures) } else { .None }
     TmCompiledRegex {
         raw: raw.clone(),
         has_a: info.has_a,
         has_g: info.has_g,
         has_backref: false,
+        need_captures: need_captures,
         m_tt: move m_tt,
         m_ft: move m_ft,
         m_tf: move m_tf,
@@ -704,6 +924,46 @@ pub struct TmRule {
     pub patterns: Vec<u64>,
     pub apply_end_last: bool,
     pub local_repo: Map<str, u64>,
+    pub match_need_caps: bool,
+    pub begin_need_caps: bool,
+    pub end_need_caps: bool,
+    pub while_need_caps: bool,
+    pub end_has_backref: bool,
+    pub while_has_backref: bool,
+    pub match_rx_idx: u64,
+    pub begin_rx_idx: u64,
+    pub end_rx_idx: u64,
+    pub while_rx_idx: u64,
+}
+
+priv fn tm_rule_placeholder(name: str) -> TmRule {
+    TmRule {
+        kind: .PatternList,
+        name: name.clone(),
+        content_name: "",
+        include: "",
+        match_pat: "",
+        begin_pat: "",
+        end_pat: "",
+        while_pat: "",
+        captures: [],
+        begin_captures: [],
+        end_captures: [],
+        while_captures: [],
+        patterns: [],
+        apply_end_last: false,
+        local_repo: Map.new(),
+        match_need_caps: false,
+        begin_need_caps: false,
+        end_need_caps: false,
+        while_need_caps: false,
+        end_has_backref: false,
+        while_has_backref: false,
+        match_rx_idx: TM_RX_UNCOMPILED,
+        begin_rx_idx: TM_RX_UNCOMPILED,
+        end_rx_idx: TM_RX_UNCOMPILED,
+        while_rx_idx: TM_RX_UNCOMPILED,
+    }
 }
 
 pub struct TmInjection {
@@ -806,23 +1066,7 @@ priv fn parse_rule_object(obj: std.json.Cursor, mut rules: Vec<TmRule>) -> Optio
     let local_repo: Map<str, u64> = Map.new()
 
     let my_id = rules.len()
-    rules.push(TmRule {
-        kind: .PatternList,
-        name: "",
-        content_name: "",
-        include: "",
-        match_pat: "",
-        begin_pat: "",
-        end_pat: "",
-        while_pat: "",
-        captures: [],
-        begin_captures: [],
-        end_captures: [],
-        while_captures: [],
-        patterns: [],
-        apply_end_last: false,
-        local_repo: Map.new(),
-    })
+    rules.push(tm_rule_placeholder(""))
 
     let cur = obj
     while true {
@@ -912,6 +1156,38 @@ priv fn parse_rule_object(obj: std.json.Cursor, mut rules: Vec<TmRule>) -> Optio
         if kind is .BeginWhile && while_captures.is_empty() { while_captures = captures.clone() }
     }
 
+    let end_has_br = if kind is .BeginEnd { pattern_has_backref(eff_end) } else { false }
+    let while_has_br = if kind is .BeginWhile { pattern_has_backref(while_s) } else { false }
+    let match_need_caps = false
+    let begin_need_caps = false
+    let end_need_caps = false
+    let while_need_caps = false
+
+    match kind {
+        .Match => {
+            let (stripped, need_c) = strip_unused_captures(match_s, mut captures, false)
+            match_s = move stripped
+            match_need_caps = need_c
+        }
+        .BeginEnd => {
+            let (stripped_b, need_b) = strip_unused_captures(begin_s, mut begin_captures, end_has_br)
+            begin_s = move stripped_b
+            begin_need_caps = need_b
+            let (stripped_e, need_e) = strip_unused_captures(eff_end, mut end_captures, end_has_br)
+            eff_end = move stripped_e
+            end_need_caps = need_e
+        }
+        .BeginWhile => {
+            let (stripped_b, need_b) = strip_unused_captures(begin_s, mut begin_captures, while_has_br)
+            begin_s = move stripped_b
+            begin_need_caps = need_b
+            let (stripped_w, need_w) = strip_unused_captures(while_s, mut while_captures, while_has_br)
+            while_s = move stripped_w
+            while_need_caps = need_w
+        }
+        _ => {}
+    }
+
     rules[my_id] = TmRule {
         kind: kind,
         name: move name,
@@ -928,6 +1204,16 @@ priv fn parse_rule_object(obj: std.json.Cursor, mut rules: Vec<TmRule>) -> Optio
         patterns: move patterns,
         apply_end_last: apply_end_last,
         local_repo: move local_repo,
+        match_need_caps: match_need_caps,
+        begin_need_caps: begin_need_caps,
+        end_need_caps: end_need_caps,
+        while_need_caps: while_need_caps,
+        end_has_backref: end_has_br,
+        while_has_backref: while_has_br,
+        match_rx_idx: TM_RX_UNCOMPILED,
+        begin_rx_idx: TM_RX_UNCOMPILED,
+        end_rx_idx: TM_RX_UNCOMPILED,
+        while_rx_idx: TM_RX_UNCOMPILED,
     }
     .Some(my_id)
 }
@@ -946,23 +1232,7 @@ pub fn tm_grammar_parse(json_bytes: [u8]) -> TmGrammar fails { BouzeError } {
     }
 
     let rules: Vec<TmRule> = []
-    rules.push(TmRule {
-        kind: .PatternList,
-        name: scope_name.clone(),
-        content_name: "",
-        include: "",
-        match_pat: "",
-        begin_pat: "",
-        end_pat: "",
-        while_pat: "",
-        captures: [],
-        begin_captures: [],
-        end_captures: [],
-        while_captures: [],
-        patterns: [],
-        apply_end_last: false,
-        local_repo: Map.new(),
-    })
+    rules.push(tm_rule_placeholder(scope_name))
 
     let root_patterns = parse_patterns_field(root, mut rules)
     let repository = parse_repository_field(root, mut rules)

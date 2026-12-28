@@ -1,11 +1,11 @@
 namespace bouze
 
-/// One styled token span on a line (half-open UTF-8 byte offsets `[start, end)`).
+/// One styled token span on a line (half-open UTF-8 byte offsets `[start, end)`, style index into `worker.style_table`, 0 = plain).
+@derive(Copy)
 pub struct TmToken {
     pub start: u64,
     pub end: u64,
-    pub styles: Vec<TmTokenStyle>,
-    pub css: str,
+    pub style_id: u64,
 }
 
 /// Immutable, `Shareable` TextMate registry & theme set.
@@ -123,12 +123,12 @@ pub fn TmEngine.has_language(eng: TmEngine, lang: str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Worker-local lazy grammar cache, lazy regex cache, and reusable scratch
+// Worker-local lazy grammar cache, zero-clone regex pool, bucketed scratches
 // ---------------------------------------------------------------------------
 
-priv struct TmStyleCached {
-    styles: Vec<TmTokenStyle>,
-    css: str,
+pub struct TmStyleCached {
+    pub styles: Vec<TmTokenStyle>,
+    pub css: str,
 }
 
 @derive(Copy, std.Eq)
@@ -157,11 +157,21 @@ priv struct TmStateFrame {
     anchor_pos: i64,
 }
 
-priv struct TmCachedMatch {
-    valid: bool,
-    searched_at: u64,
+priv struct TmLineCacheEntry {
+    gen: u64,
+    query_pos: u64,
+    uses_g: bool,
+    was_allow_g: bool,
     has_match: bool,
     match_start: u64,
+    match_end: u64,
+    caps: Vec<Option<regex.Span>>,
+}
+
+priv struct TmRunResult {
+    has_match: bool,
+    match_start: u64,
+    match_end: u64,
     caps: Vec<Option<regex.Span>>,
 }
 
@@ -170,25 +180,39 @@ pub struct TmWorker {
     priv grammars: Vec<TmGrammar>,
     priv scope_to_gid: Map<str, u64>,
     priv failed_scopes: Set<str>,
-    priv rx_cache: Map<u64, TmCompiledRegex>,
-    priv dyn_rx_cache: Map<str, TmCompiledRegex>,
-    priv cand_cache: Map<str, Vec<TmCandidate>>,
-    priv style_cache: Map<str, TmStyleCached>,
+    priv rx_pool: Vec<TmCompiledRegex>,
+    priv rx_scratches: Vec<regex.PcreScratch>,
+    priv rx_cache: Vec<TmLineCacheEntry>,
+    priv line_gen: u64,
+    priv dyn_rx_index: Map<str, u64>,
+    priv cand_pool: Vec<Vec<TmCandidate>>,
+    priv cand_index: Map<u64, u64>,
+    pub style_table: Vec<TmStyleCached>,
+    priv style_index: Map<Vec<u8>, u64>,
+    priv css_to_style_id: Map<str, u64>,
+    priv style_key_buf: std.bytes.Bytes,
     pub scratch: regex.PcreScratch,
 }
 
 pub fn tm_worker_new() -> TmWorker fails { BouzeError } {
     let m = try { regex.compile_pcre("a")? } catch { _ => fail err("failed to initialize PcreScratch") }
-    let sc = m.scratch()
+    let sc_inline = m.scratch()
     TmWorker {
         grammars: [],
         scope_to_gid: Map.new(),
         failed_scopes: Set.new(),
-        rx_cache: Map.new(),
-        dyn_rx_cache: Map.new(),
-        cand_cache: Map.new(),
-        style_cache: Map.new(),
-        scratch: move sc,
+        rx_pool: [],
+        rx_scratches: [],
+        rx_cache: [],
+        line_gen: 0u64,
+        dyn_rx_index: Map.new(),
+        cand_pool: [],
+        cand_index: Map.new(),
+        style_table: [],
+        style_index: Map.new(),
+        css_to_style_id: Map.new(),
+        style_key_buf: std.bytes.Bytes.with_capacity(128),
+        scratch: move sc_inline,
     }
 }
 
@@ -229,100 +253,149 @@ priv fn ensure_grammar_loaded(eng: TmEngine, mut worker: TmWorker, scope: str) -
     .Some(gid)
 }
 
-/// Lazily compile a rule's pattern slot (`0=match`, `1=begin`, `2=end`, `3=while`) on first evaluation.
-priv fn ensure_rule_rx(mut worker: TmWorker, gid: u64, rid: u64, slot: u64, check_backref: bool) -> TmCompiledRegex {
-    let key = gid * 40_000_000u64 + rid * 4u64 + slot
-    if worker.rx_cache.get_view(key) is .Some(existing) {
-        return existing.to_owned()
+priv fn push_rx_pool(mut worker: TmWorker, move compiled: TmCompiledRegex) -> u64 {
+    let sc: regex.PcreScratch = match compiled.m_tt {
+        .Some(m) => m.scratch()
+        .None => worker.scratch.clone()
     }
-    let pat = if slot == 0u64 {
-        worker.grammars[gid].rules[rid].match_pat.clone()
+    let rx_idx = worker.rx_pool.len()
+    worker.rx_pool.push(move compiled)
+    worker.rx_scratches.push(move sc)
+    worker.rx_cache.push(TmLineCacheEntry {
+        gen: 0u64,
+        query_pos: 0u64,
+        uses_g: false,
+        was_allow_g: false,
+        has_match: false,
+        match_start: 0u64,
+        match_end: 0u64,
+        caps: [],
+    })
+    rx_idx
+}
+
+/// Lazily compile a rule's pattern slot (`0=match`, `1=begin`, `2=end`, `3=while`) into `worker.rx_pool`
+/// and return its index (O(1) direct field lookup on subsequent calls, zero `PcreMatcher` cloning).
+priv fn ensure_rule_rx_idx(mut worker: TmWorker, gid: u64, rid: u64, slot: u64, check_backref: bool) -> u64 {
+    let existing = if slot == 0u64 {
+        worker.grammars[gid].rules[rid].match_rx_idx
     } else if slot == 1u64 {
-        worker.grammars[gid].rules[rid].begin_pat.clone()
+        worker.grammars[gid].rules[rid].begin_rx_idx
     } else if slot == 2u64 {
-        worker.grammars[gid].rules[rid].end_pat.clone()
+        worker.grammars[gid].rules[rid].end_rx_idx
     } else {
-        worker.grammars[gid].rules[rid].while_pat.clone()
+        worker.grammars[gid].rules[rid].while_rx_idx
     }
-    let compiled = tm_compile_regex(pat, check_backref)
-    worker.rx_cache.insert(key, compiled.clone())
-    compiled
+    if existing != TM_RX_UNCOMPILED {
+        return existing
+    }
+
+    let (pat, need_caps) = if slot == 0u64 {
+        (worker.grammars[gid].rules[rid].match_pat.clone(), worker.grammars[gid].rules[rid].match_need_caps)
+    } else if slot == 1u64 {
+        (worker.grammars[gid].rules[rid].begin_pat.clone(), worker.grammars[gid].rules[rid].begin_need_caps)
+    } else if slot == 2u64 {
+        (worker.grammars[gid].rules[rid].end_pat.clone(), worker.grammars[gid].rules[rid].end_need_caps)
+    } else {
+        (worker.grammars[gid].rules[rid].while_pat.clone(), worker.grammars[gid].rules[rid].while_need_caps)
+    }
+    let compiled = tm_compile_regex_opts(pat, check_backref, need_caps)
+    let rx_idx = push_rx_pool(mut worker, move compiled)
+    if slot == 0u64 {
+        worker.grammars[gid].rules[rid].match_rx_idx = rx_idx
+    } else if slot == 1u64 {
+        worker.grammars[gid].rules[rid].begin_rx_idx = rx_idx
+    } else if slot == 2u64 {
+        worker.grammars[gid].rules[rid].end_rx_idx = rx_idx
+    } else {
+        worker.grammars[gid].rules[rid].while_rx_idx = rx_idx
+    }
+    rx_idx
 }
 
 priv fn push_split_scopes(mut dst: Vec<str>, scope_str: str) {
     if scope_str.is_empty() { return }
+    let raw = std.bytes.of_str(scope_str)
+    let n = raw.len()
     let start: u64 = 0
-    let n = scope_str.len()
     while start < n {
-        while start < n && scope_str.byte(start) == ' ' { start = start + 1 }
+        while start < n && raw[start] == ' ' { start = start + 1 }
         if start >= n { break }
         let end = start
-        while end < n && scope_str.byte(end) != ' ' { end = end + 1 }
+        while end < n && raw[end] != ' ' { end = end + 1 }
         dst.push(scope_str[start..end].clone())
         start = end + 1
     }
 }
 
-priv fn resolve_styles_cached(eng: TmEngine, mut worker: TmWorker, scopes: [str]) -> (Vec<TmTokenStyle>, str) {
-    let kb = std.bytes.Bytes.with_capacity(scopes.len * 20)
+/// Intern a scope stack into a 1-based index in `worker.style_table` (0 is reserved for `eng.plain_*`).
+/// Deduplicates by resolved CSS so adjacent tokens with different scopes but identical theme colors merge cleanly.
+priv fn resolve_style_id_cached(eng: TmEngine, mut worker: TmWorker, scopes: [str]) -> u64 {
+    worker.style_key_buf.clear()
     for i in 0..scopes.len {
-        if i > 0u64 { kb.push_byte(' ') }
-        kb.push_str(scopes[i])
+        if i > 0u64 { worker.style_key_buf.push_byte(' ') }
+        worker.style_key_buf.push_str(scopes[i])
     }
-    let key = kb.to_str() ?? ""
-    if worker.style_cache.get_view(key) is .Some(cached) {
-        return (cached.styles.clone(), cached.css.clone())
+    let hit_idx: Option<u64> = try { std.Map.index_of_slice<u8, u64>(worker.style_index, worker.style_key_buf.view_of())? }
+    if hit_idx is .Some(midx) {
+        return worker.style_index.values_view()[midx]
     }
     let styles: Vec<TmTokenStyle> = Vec.with_capacity(eng.themes.len())
     for th in eng.themes {
         styles.push(th.resolve(scopes))
     }
     let css = format_token_styles(styles)
-    worker.style_cache.insert(move key, TmStyleCached { styles: styles.clone(), css: css.clone() })
-    (move styles, move css)
+    let sid: u64 = if css == eng.plain_css {
+        0u64
+    } else if worker.css_to_style_id.lookup(css) is .Some(existing) {
+        existing
+    } else {
+        let next_sid = worker.style_table.len() + 1u64
+        worker.style_table.push(TmStyleCached { styles: move styles, css: css.clone() })
+        worker.css_to_style_id.insert(move css, next_sid)
+        next_sid
+    }
+    let key_vec = worker.style_key_buf.view_of().to_vec()
+    worker.style_index.insert(move key_vec, sid)
+    sid
 }
 
-priv fn append_merged_token(mut tokens: Vec<TmToken>, start: u64, end: u64, move styles: Vec<TmTokenStyle>, move css: str) {
+priv fn append_merged_token(mut tokens: Vec<TmToken>, start: u64, end: u64, style_id: u64) {
     if end <= start { return }
     let n = tokens.len()
-    if n > 0u64 && tokens[n - 1].end == start && tokens[n - 1].css == css {
+    if n > 0u64 && tokens[n - 1].end == start && tokens[n - 1].style_id == style_id {
         tokens[n - 1].end = end
         return
     }
     tokens.push(TmToken {
         start: start,
         end: end,
-        styles: move styles,
-        css: move css,
+        style_id: style_id,
     })
 }
 
 priv fn emit_span(eng: TmEngine, mut worker: TmWorker, mut tokens: Vec<TmToken>, start: u64, end: u64, scopes: [str]) {
     if end <= start { return }
-    let (styles, css) = resolve_styles_cached(eng, mut worker, scopes)
-    append_merged_token(mut tokens, start, end, move styles, move css)
+    let sid = resolve_style_id_cached(eng, mut worker, scopes)
+    append_merged_token(mut tokens, start, end, sid)
 }
 
-/// Collect candidate match/begin/end rules for `(base_gid, cur_gid, cur_rid)` (cached in worker).
-priv fn get_candidates_for_frame(
+/// Collect candidate match/begin/end rules for `(base_gid, cur_gid, cur_rid)` and return its cached index
+/// in `worker.cand_pool` (packed `u64` key, zero vector cloning on cache hits).
+priv fn get_candidates_idx_for_frame(
     eng: TmEngine,
     mut worker: TmWorker,
     base_gid: u64,
     cur_gid: u64,
     cur_rid: u64,
     include_end: bool,
-) -> Vec<TmCandidate> {
-    let kb = std.bytes.Bytes.with_capacity(32)
-    kb.push_u64(base_gid)
-    kb.push_byte(':')
-    kb.push_u64(cur_gid)
-    kb.push_byte(':')
-    kb.push_u64(cur_rid)
-    kb.push_byte(':')
-    kb.push_byte(if include_end { '1' } else { '0' })
-    let key = kb.to_str() ?? ""
-    if worker.cand_cache.get_view(key) is .Some(cached) {
-        return cached.to_owned()
+) -> u64 {
+    let key = ((base_gid & 0xFFFFu64) << 40u64)
+        | ((cur_gid & 0xFFFFu64) << 24u64)
+        | ((cur_rid & 0x7F_FFFFu64) << 1u64)
+        | (if include_end { 1u64 } else { 0u64 })
+    if worker.cand_index.lookup(key) is .Some(cidx) {
+        return cidx
     }
 
     let cands: Vec<TmCandidate> = []
@@ -345,8 +418,10 @@ priv fn get_candidates_for_frame(
         cands.push(TmCandidate { gid: cur_gid, rid: cur_rid, kind: .End })
     }
 
-    worker.cand_cache.insert(move key, cands.clone())
-    cands
+    let cidx = worker.cand_pool.len()
+    worker.cand_pool.push(move cands)
+    worker.cand_index.insert(key, cidx)
+    cidx
 }
 
 priv fn collect_injections(
@@ -478,28 +553,45 @@ priv fn collect_single_rule(
     }
 }
 
-priv fn get_dyn_regex_cached(mut worker: TmWorker, pat: str) -> TmCompiledRegex {
-    if worker.dyn_rx_cache.get_view(pat) is .Some(existing) {
-        return existing.to_owned()
+priv fn get_dyn_rx_idx(mut worker: TmWorker, pat: str, need_caps: bool) -> u64 {
+    if worker.dyn_rx_index.lookup(pat) is .Some(idx) {
+        return idx
     }
-    let compiled = tm_compile_regex(pat, false)
-    if worker.dyn_rx_cache.len() < 2048u64 {
-        worker.dyn_rx_cache.insert(pat.clone(), compiled.clone())
+    let compiled = tm_compile_regex_opts(pat, false, need_caps)
+    let idx = push_rx_pool(mut worker, move compiled)
+    if worker.dyn_rx_index.len() < 2048u64 {
+        worker.dyn_rx_index.insert(pat.clone(), idx)
     }
-    compiled
+    idx
 }
 
-priv fn run_compiled_regex(
-    rx: TmCompiledRegex,
+priv fn run_rx_at(
+    mut worker: TmWorker,
+    rx_idx: u64,
     hay: [u8],
     pos: u64,
     allow_a: bool,
     allow_g: bool,
-    mut sc: regex.PcreScratch,
-) -> Option<Vec<Option<regex.Span>>> {
-    let m_opt = tm_regex_pick(rx, allow_a, allow_g)
-    let .Some(m) = m_opt else { return .None }
-    m.captures_at_scratch(hay, pos, mut sc)
+) -> TmRunResult {
+    let need_caps = worker.rx_pool[rx_idx].need_captures
+    let m_opt = tm_regex_pick(worker.rx_pool[rx_idx], allow_a, allow_g)
+    let .Some(m) = m_opt else {
+        return TmRunResult { has_match: false, match_start: 0u64, match_end: 0u64, caps: [] }
+    }
+    if !need_caps {
+        if m.find_at_scratch(hay, pos, mut worker.rx_scratches[rx_idx]) is .Some(sp) {
+            return TmRunResult { has_match: true, match_start: sp.lo, match_end: sp.hi, caps: [] }
+        }
+        return TmRunResult { has_match: false, match_start: 0u64, match_end: 0u64, caps: [] }
+    }
+    if m.captures_at_scratch(hay, pos, mut worker.rx_scratches[rx_idx]) is .Some(caps) {
+        if !caps.is_empty() {
+            if caps[0] is .Some(sp0) {
+                return TmRunResult { has_match: true, match_start: sp0.lo, match_end: sp0.hi, caps: move caps }
+            }
+        }
+    }
+    TmRunResult { has_match: false, match_start: 0u64, match_end: 0u64, caps: [] }
 }
 
 priv fn emit_with_captures(
@@ -529,7 +621,9 @@ priv fn emit_with_captures(
     let bounds: Vec<u64> = [clamped_start, clamped_end]
     let has_any_cap = false
     for cap in captures {
-        if cap.group < caps.len {
+        if cap.group == 0u64 {
+            has_any_cap = true
+        } else if cap.group < caps.len {
             if caps[cap.group] is .Some(sp) {
                 let lo = if sp.lo < clamped_start { clamped_start } else if sp.lo > clamped_end { clamped_end } else { sp.lo }
                 let hi = if sp.hi < clamped_start { clamped_start } else if sp.hi > clamped_end { clamped_end } else { sp.hi }
@@ -557,11 +651,16 @@ priv fn emit_with_captures(
     let has_nested_pats = false
     if depth < 4u32 {
         for cap in captures {
-            if !cap.patterns.is_empty() && cap.group < caps.len {
-                if caps[cap.group] is .Some(sp) {
-                    if sp.hi > sp.lo {
-                        has_nested_pats = true
-                        break
+            if !cap.patterns.is_empty() {
+                if cap.group == 0u64 {
+                    has_nested_pats = true
+                    break
+                } else if cap.group < caps.len {
+                    if caps[cap.group] is .Some(sp) {
+                        if sp.hi > sp.lo {
+                            has_nested_pats = true
+                            break
+                        }
                     }
                 }
             }
@@ -578,15 +677,20 @@ priv fn emit_with_captures(
         let nested_pats_opt: Option<Vec<u64>> = .None
 
         for cap in captures {
-            if cap.group < caps.len {
-                if caps[cap.group] is .Some(sp) {
-                    let lo = if sp.lo < clamped_start { clamped_start } else if sp.lo > clamped_end { clamped_end } else { sp.lo }
-                    let hi = if sp.hi < clamped_start { clamped_start } else if sp.hi > clamped_end { clamped_end } else { sp.hi }
-                    if lo <= seg_lo && seg_hi <= hi {
-                        push_split_scopes(mut seg_scopes, cap.name)
-                        if has_nested_pats && !cap.patterns.is_empty() && lo == seg_lo && hi == seg_hi {
-                            nested_pats_opt = .Some(cap.patterns.clone())
-                        }
+            let cap_sp: Option<regex.Span> = if cap.group == 0u64 {
+                .Some(regex.Span { lo: clamped_start, hi: clamped_end })
+            } else if cap.group < caps.len {
+                caps[cap.group]
+            } else {
+                .None
+            }
+            if cap_sp is .Some(sp) {
+                let lo = if sp.lo < clamped_start { clamped_start } else if sp.lo > clamped_end { clamped_end } else { sp.lo }
+                let hi = if sp.hi < clamped_start { clamped_start } else if sp.hi > clamped_end { clamped_end } else { sp.hi }
+                if lo <= seg_lo && seg_hi <= hi {
+                    push_split_scopes(mut seg_scopes, cap.name)
+                    if has_nested_pats && !cap.patterns.is_empty() && lo == seg_lo && hi == seg_hi {
+                        nested_pats_opt = .Some(cap.patterns.clone())
                     }
                 }
             }
@@ -609,8 +713,8 @@ priv fn emit_with_captures(
                 mut sub_tokens,
                 depth + 1u32,
             )
-            for st in move sub_tokens {
-                append_merged_token(mut tokens, seg_lo + st.start, seg_lo + st.end, move st.styles, move st.css)
+            for st in sub_tokens {
+                append_merged_token(mut tokens, seg_lo + st.start, seg_lo + st.end, st.style_id)
             }
         } else {
             emit_span(eng, mut worker, mut tokens, seg_lo, seg_hi, seg_scopes)
@@ -684,8 +788,7 @@ pub fn tm_tokenize_code(
                     TmToken {
                         start: 0u64,
                         end: ln.len(),
-                        styles: eng.plain_styles.clone(),
-                        css: eng.plain_css.clone(),
+                        style_id: 0u64,
                     },
                 ])
             }
@@ -776,32 +879,30 @@ priv fn tokenize_line_core(
         if stack[fi].is_while {
             let fgid = stack[fi].gid
             let frid = stack[fi].rid
-            let match_opt: Option<Vec<Option<regex.Span>>> = if stack[fi].has_dyn_end {
-                let drx = get_dyn_regex_cached(mut worker, stack[fi].dyn_end_pat)
-                run_compiled_regex(drx, hay, pos, is_first_line, true, mut worker.scratch)
+            let wrx_idx = if stack[fi].has_dyn_end {
+                let wneed = worker.grammars[fgid].rules[frid].while_need_caps
+                get_dyn_rx_idx(mut worker, stack[fi].dyn_end_pat, wneed)
             } else {
-                let wrx = ensure_rule_rx(mut worker, fgid, frid, 3u64, true)
-                run_compiled_regex(wrx, hay, pos, is_first_line, true, mut worker.scratch)
+                ensure_rule_rx_idx(mut worker, fgid, frid, 3u64, true)
             }
+            let wres = run_rx_at(mut worker, wrx_idx, hay, pos, is_first_line, true)
             let matched_ok = false
-            if match_opt is .Some(caps) {
-                if !caps.is_empty() {
-                    if caps[0] is .Some(sp0) {
-                        if sp0.lo == pos {
-                            matched_ok = true
-                            if sp0.hi > pos {
-                                let wcaps = worker.grammars[fgid].rules[frid].while_captures.clone()
-                                emit_with_captures(
-                                    eng, mut worker, mut tokens, hay, line_len,
-                                    sp0.lo, sp0.hi, stack[fi].name_scopes,
-                                    fgid, base_gid, wcaps, caps, depth,
-                                )
-                                pos = if sp0.hi <= line_len { sp0.hi } else { line_len }
-                            }
-                            stack[fi].anchor_pos = pos.to_i64()
-                        }
+            if wres.has_match && wres.match_start == pos {
+                matched_ok = true
+                if wres.match_end > pos {
+                    if worker.grammars[fgid].rules[frid].while_captures.is_empty() {
+                        emit_span(eng, mut worker, mut tokens, wres.match_start, wres.match_end, stack[fi].name_scopes)
+                    } else {
+                        let wcaps = worker.grammars[fgid].rules[frid].while_captures.clone()
+                        emit_with_captures(
+                            eng, mut worker, mut tokens, hay, line_len,
+                            wres.match_start, wres.match_end, stack[fi].name_scopes,
+                            fgid, base_gid, wcaps, wres.caps, depth,
+                        )
                     }
+                    pos = if wres.match_end <= line_len { wres.match_end } else { line_len }
                 }
+                stack[fi].anchor_pos = pos.to_i64()
             }
             if !matched_ok {
                 stack.truncate(fi)
@@ -815,13 +916,17 @@ priv fn tokenize_line_core(
         return
     }
 
-    // Step 2: main scanning loop with per-frame candidate match cache
+    // Step 2: main scanning loop with cross-frame generation-stamped regex cache (survives stack push/pop!)
+    worker.line_gen = worker.line_gen + 1u64
+    let my_gen = worker.line_gen
+
     let max_iters = line_len * 4 + 256
     let iters: u64 = 0
 
     let cached_frame_sig: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
-    let active_cands: Vec<TmCandidate> = []
-    let cand_matches: Vec<TmCachedMatch> = []
+    let use_override = false
+    let cand_list_idx: u64 = 0u64
+    let n_cands: u64 = 0u64
 
     while pos < line_len && iters < max_iters {
         iters = iters + 1
@@ -838,70 +943,70 @@ priv fn tokenize_line_core(
         if frame_sig != cached_frame_sig {
             cached_frame_sig = frame_sig
             if is_root && override_root_cands is .Some(ov) {
-                active_cands = ov.clone()
+                use_override = true
+                n_cands = ov.len()
             } else {
-                active_cands = get_candidates_for_frame(eng, mut worker, base_gid, top_gid, top_rid, has_end)
-            }
-            cand_matches.clear()
-            for _ in 0..active_cands.len() {
-                cand_matches.push(TmCachedMatch {
-                    valid: false,
-                    searched_at: 0u64,
-                    has_match: false,
-                    match_start: 0u64,
-                    caps: [],
-                })
+                use_override = false
+                cand_list_idx = get_candidates_idx_for_frame(eng, mut worker, base_gid, top_gid, top_rid, has_end)
+                n_cands = worker.cand_pool[cand_list_idx].len()
             }
         }
 
         let best_ci: Option<u64> = .None
+        let best_rx_idx: u64 = 0u64
         let best_start: u64 = line_len + 2
 
-        for ci in 0..active_cands.len() {
-            let cand = active_cands[ci]
-            let rx: TmCompiledRegex = match cand.kind {
-                .Match => ensure_rule_rx(mut worker, cand.gid, cand.rid, 0u64, false)
-                .Begin => ensure_rule_rx(mut worker, cand.gid, cand.rid, 1u64, false)
+        for ci in 0..n_cands {
+            let cand: TmCandidate = if use_override {
+                match override_root_cands {
+                    .Some(ov) => ov[ci]
+                    .None => TmCandidate { gid: top_gid, rid: top_rid, kind: .Match }
+                }
+            } else {
+                worker.cand_pool[cand_list_idx][ci]
+            }
+            let rx_idx = match cand.kind {
+                .Match => ensure_rule_rx_idx(mut worker, cand.gid, cand.rid, 0u64, false)
+                .Begin => ensure_rule_rx_idx(mut worker, cand.gid, cand.rid, 1u64, false)
                 .End => {
                     if stack[top_idx].has_dyn_end {
-                        get_dyn_regex_cached(mut worker, stack[top_idx].dyn_end_pat)
+                        let eneed = worker.grammars[cand.gid].rules[cand.rid].end_need_caps
+                        get_dyn_rx_idx(mut worker, stack[top_idx].dyn_end_pat, eneed)
                     } else {
-                        ensure_rule_rx(mut worker, cand.gid, cand.rid, 2u64, true)
+                        ensure_rule_rx_idx(mut worker, cand.gid, cand.rid, 2u64, true)
                     }
                 }
             }
-            let uses_g = rx.has_g
 
-            let cm = cand_matches[ci]
-            let can_reuse = cm.valid && !uses_g && (!cm.has_match || cm.match_start >= pos)
+            // Cross-frame per-line match cache: survives stack pushes & pops across the entire line!
+            let can_reuse = worker.rx_cache[rx_idx].gen == my_gen
+                && worker.rx_cache[rx_idx].query_pos <= pos
+                && (!worker.rx_cache[rx_idx].uses_g
+                    || (!worker.rx_cache[rx_idx].was_allow_g && !allow_g)
+                    || (worker.rx_cache[rx_idx].was_allow_g && allow_g && worker.rx_cache[rx_idx].query_pos == pos))
+                && (!worker.rx_cache[rx_idx].has_match || worker.rx_cache[rx_idx].match_start >= pos)
+
             if !can_reuse {
-                let res = run_compiled_regex(rx, hay, pos, is_first_line, allow_g, mut worker.scratch)
-                if res is .Some(caps) {
-                    if !caps.is_empty() {
-                        if caps[0] is .Some(sp0) {
-                            cand_matches[ci] = TmCachedMatch {
-                                valid: true,
-                                searched_at: pos,
-                                has_match: true,
-                                match_start: sp0.lo,
-                                caps: move caps,
-                            }
-                        } else {
-                            cand_matches[ci] = TmCachedMatch { valid: true, searched_at: pos, has_match: false, match_start: 0u64, caps: [] }
-                        }
-                    } else {
-                        cand_matches[ci] = TmCachedMatch { valid: true, searched_at: pos, has_match: false, match_start: 0u64, caps: [] }
-                    }
-                } else {
-                    cand_matches[ci] = TmCachedMatch { valid: true, searched_at: pos, has_match: false, match_start: 0u64, caps: [] }
+                let uses_g = worker.rx_pool[rx_idx].has_g
+                let res = run_rx_at(mut worker, rx_idx, hay, pos, is_first_line, allow_g)
+                worker.rx_cache[rx_idx] = TmLineCacheEntry {
+                    gen: my_gen,
+                    query_pos: pos,
+                    uses_g: uses_g,
+                    was_allow_g: allow_g,
+                    has_match: res.has_match,
+                    match_start: res.match_start,
+                    match_end: res.match_end,
+                    caps: move res.caps,
                 }
             }
 
-            if cand_matches[ci].has_match {
-                let ms = cand_matches[ci].match_start
+            if worker.rx_cache[rx_idx].has_match {
+                let ms = worker.rx_cache[rx_idx].match_start
                 if ms < best_start {
                     best_start = ms
                     best_ci = .Some(ci)
+                    best_rx_idx = rx_idx
                     if best_start == pos {
                         break
                     }
@@ -915,15 +1020,19 @@ priv fn tokenize_line_core(
             break
         }
 
-        let win_cand = active_cands[win_ci]
-        let win_caps = cand_matches[win_ci].caps.clone()
-        let .Some(sp0) = win_caps[0] else {
-            emit_span(eng, mut worker, mut tokens, pos, line_len, stack[top_idx].scopes)
-            break
+        let win_cand: TmCandidate = if use_override {
+            match override_root_cands {
+                .Some(ov) => ov[win_ci]
+                .None => TmCandidate { gid: top_gid, rid: top_rid, kind: .Match }
+            }
+        } else {
+            worker.cand_pool[cand_list_idx][win_ci]
         }
 
-        let m_start = if sp0.lo <= line_len { sp0.lo } else { line_len }
-        let m_end = if sp0.hi <= line_len { sp0.hi } else { line_len }
+        let raw_lo = worker.rx_cache[best_rx_idx].match_start
+        let raw_hi = worker.rx_cache[best_rx_idx].match_end
+        let m_start = if raw_lo <= line_len { raw_lo } else { line_len }
+        let m_end = if raw_hi <= line_len { raw_hi } else { line_len }
 
         if m_start > pos {
             emit_span(eng, mut worker, mut tokens, pos, m_start, stack[top_idx].scopes)
@@ -931,12 +1040,17 @@ priv fn tokenize_line_core(
 
         match win_cand.kind {
             .End => {
-                let ecaps = worker.grammars[win_cand.gid].rules[win_cand.rid].end_captures.clone()
-                emit_with_captures(
-                    eng, mut worker, mut tokens, hay, line_len,
-                    m_start, m_end, stack[top_idx].name_scopes,
-                    win_cand.gid, base_gid, ecaps, win_caps, depth,
-                )
+                if worker.grammars[win_cand.gid].rules[win_cand.rid].end_captures.is_empty() {
+                    emit_span(eng, mut worker, mut tokens, m_start, m_end, stack[top_idx].name_scopes)
+                } else {
+                    let ecaps = worker.grammars[win_cand.gid].rules[win_cand.rid].end_captures.clone()
+                    let win_caps = worker.rx_cache[best_rx_idx].caps.clone()
+                    emit_with_captures(
+                        eng, mut worker, mut tokens, hay, line_len,
+                        m_start, m_end, stack[top_idx].name_scopes,
+                        win_cand.gid, base_gid, ecaps, win_caps, depth,
+                    )
+                }
                 let was_zero = m_end <= pos && m_start == pos
                 let was_same_enter = stack[top_idx].enter_pos == pos.to_i64()
                 if stack.len() > 1u64 {
@@ -959,15 +1073,29 @@ priv fn tokenize_line_core(
                 }
             }
             .Match => {
-                let rname = worker.grammars[win_cand.gid].rules[win_cand.rid].name.clone()
-                let mcaps = worker.grammars[win_cand.gid].rules[win_cand.rid].captures.clone()
-                let match_scopes = stack[top_idx].scopes.clone()
-                push_split_scopes(mut match_scopes, rname)
-                emit_with_captures(
-                    eng, mut worker, mut tokens, hay, line_len,
-                    m_start, m_end, match_scopes,
-                    win_cand.gid, base_gid, mcaps, win_caps, depth,
-                )
+                let has_rname = !worker.grammars[win_cand.gid].rules[win_cand.rid].name.is_empty()
+                let has_mcaps = !worker.grammars[win_cand.gid].rules[win_cand.rid].captures.is_empty()
+                if !has_rname && !has_mcaps {
+                    emit_span(eng, mut worker, mut tokens, m_start, m_end, stack[top_idx].scopes)
+                } else if !has_mcaps {
+                    let rname = worker.grammars[win_cand.gid].rules[win_cand.rid].name.clone()
+                    let match_scopes = stack[top_idx].scopes.clone()
+                    push_split_scopes(mut match_scopes, rname)
+                    emit_span(eng, mut worker, mut tokens, m_start, m_end, match_scopes)
+                } else {
+                    let rname = worker.grammars[win_cand.gid].rules[win_cand.rid].name.clone()
+                    let mcaps = worker.grammars[win_cand.gid].rules[win_cand.rid].captures.clone()
+                    let win_caps = worker.rx_cache[best_rx_idx].caps.clone()
+                    let match_scopes = stack[top_idx].scopes.clone()
+                    if !rname.is_empty() {
+                        push_split_scopes(mut match_scopes, rname)
+                    }
+                    emit_with_captures(
+                        eng, mut worker, mut tokens, hay, line_len,
+                        m_start, m_end, match_scopes,
+                        win_cand.gid, base_gid, mcaps, win_caps, depth,
+                    )
+                }
                 if m_end > pos {
                     pos = m_end
                 } else {
@@ -990,29 +1118,49 @@ priv fn tokenize_line_core(
                 let rname = worker.grammars[win_cand.gid].rules[win_cand.rid].name.clone()
                 let rcname = worker.grammars[win_cand.gid].rules[win_cand.rid].content_name.clone()
                 let rkind = worker.grammars[win_cand.gid].rules[win_cand.rid].kind
-                let bcaps = worker.grammars[win_cand.gid].rules[win_cand.rid].begin_captures.clone()
-                let raw_end = worker.grammars[win_cand.gid].rules[win_cand.rid].end_pat.clone()
-                let raw_while = worker.grammars[win_cand.gid].rules[win_cand.rid].while_pat.clone()
+                let has_bcaps = !worker.grammars[win_cand.gid].rules[win_cand.rid].begin_captures.is_empty()
+                let is_while = rkind is .BeginWhile
+                let needs_br = if is_while {
+                    worker.grammars[win_cand.gid].rules[win_cand.rid].while_has_backref
+                } else {
+                    worker.grammars[win_cand.gid].rules[win_cand.rid].end_has_backref
+                }
 
                 let name_scopes = stack[top_idx].scopes.clone()
-                push_split_scopes(mut name_scopes, rname)
-                emit_with_captures(
-                    eng, mut worker, mut tokens, hay, line_len,
-                    m_start, m_end, name_scopes,
-                    win_cand.gid, base_gid, bcaps, win_caps, depth,
-                )
+                if !rname.is_empty() {
+                    push_split_scopes(mut name_scopes, rname)
+                }
+                let win_caps_br: Vec<Option<regex.Span>> = if needs_br {
+                    worker.rx_cache[best_rx_idx].caps.clone()
+                } else {
+                    []
+                }
+                if has_bcaps {
+                    let bcaps = worker.grammars[win_cand.gid].rules[win_cand.rid].begin_captures.clone()
+                    let win_caps = if needs_br { win_caps_br.clone() } else { worker.rx_cache[best_rx_idx].caps.clone() }
+                    emit_with_captures(
+                        eng, mut worker, mut tokens, hay, line_len,
+                        m_start, m_end, name_scopes,
+                        win_cand.gid, base_gid, bcaps, win_caps, depth,
+                    )
+                } else {
+                    emit_span(eng, mut worker, mut tokens, m_start, m_end, name_scopes)
+                }
                 let inner_scopes = name_scopes.clone()
-                push_split_scopes(mut inner_scopes, rcname)
+                if !rcname.is_empty() {
+                    push_split_scopes(mut inner_scopes, rcname)
+                }
 
-                let is_while = rkind is .BeginWhile
                 let has_dyn = false
                 let dyn_pat = ""
-                if is_while && pattern_has_backref(raw_while) {
+                if needs_br {
                     has_dyn = true
-                    dyn_pat = substitute_backrefs(raw_while, hay, win_caps)
-                } else if !is_while && pattern_has_backref(raw_end) {
-                    has_dyn = true
-                    dyn_pat = substitute_backrefs(raw_end, hay, win_caps)
+                    let raw_target = if is_while {
+                        worker.grammars[win_cand.gid].rules[win_cand.rid].while_pat.clone()
+                    } else {
+                        worker.grammars[win_cand.gid].rules[win_cand.rid].end_pat.clone()
+                    }
+                    dyn_pat = substitute_backrefs(raw_target, hay, win_caps_br)
                 }
 
                 if m_end == pos && m_start == pos && stack[top_idx].gid == win_cand.gid && stack[top_idx].rid == win_cand.rid && stack[top_idx].enter_pos == pos.to_i64() {
@@ -1054,24 +1202,14 @@ priv fn tokenize_line_core(
         let top_kind = worker.grammars[top_gid].rules[top_rid].kind
         if !(top_kind is .BeginEnd) { break }
         let allow_g = stack[top_idx].anchor_pos == line_len.to_i64()
-        let end_res: Option<Vec<Option<regex.Span>>> = if stack[top_idx].has_dyn_end {
-            let drx = get_dyn_regex_cached(mut worker, stack[top_idx].dyn_end_pat)
-            run_compiled_regex(drx, hay, line_len, is_first_line, allow_g, mut worker.scratch)
+        let erx_idx = if stack[top_idx].has_dyn_end {
+            let eneed = worker.grammars[top_gid].rules[top_rid].end_need_caps
+            get_dyn_rx_idx(mut worker, stack[top_idx].dyn_end_pat, eneed)
         } else {
-            let erx = ensure_rule_rx(mut worker, top_gid, top_rid, 2u64, true)
-            run_compiled_regex(erx, hay, line_len, is_first_line, allow_g, mut worker.scratch)
+            ensure_rule_rx_idx(mut worker, top_gid, top_rid, 2u64, true)
         }
-        let matched_eol = false
-        if end_res is .Some(caps) {
-            if !caps.is_empty() {
-                if caps[0] is .Some(sp0) {
-                    if sp0.lo >= line_len {
-                        matched_eol = true
-                    }
-                }
-            }
-        }
-        if matched_eol {
+        let end_res = run_rx_at(mut worker, erx_idx, hay, line_len, is_first_line, allow_g)
+        if end_res.has_match && end_res.match_start >= line_len {
             stack.truncate(stack.len() - 1)
         } else {
             break

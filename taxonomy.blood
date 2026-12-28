@@ -188,3 +188,188 @@ pub fn taxonomy_group(
 
     groups
 }
+
+/// Inverted tag -> page-ID index matching Douze's `RelatedIndex`: built once per `collect` step so
+/// `{{ collections | related: 3 }}` counts shared tags in O(sum of tag sizes) with zero collection cloning.
+pub struct RelatedIndex {
+    pub url_to_id: Map<str, u64>,
+    pub coll_to_ids: Map<str, Vec<u64>>,
+    pub page_urls: Vec<str>,
+    pub page_dates: Vec<DateTimeOffset>,
+    pub page_items: Vec<Node>,
+}
+
+pub fn RelatedIndex.empty() -> RelatedIndex {
+    RelatedIndex {
+        url_to_id: Map.new(),
+        coll_to_ids: Map.new(),
+        page_urls: [],
+        page_dates: [],
+        page_items: [],
+    }
+}
+
+priv fn related_min_date() -> DateTimeOffset {
+    // Equivalent to .NET DateTimeOffset.MinValue (0001-01-01T00:00:00Z)
+    DateTimeOffset.from_unix(-62135596800i64, 0i32)
+}
+
+/// Build a `RelatedIndex` from a `collections` object node (e.g. `{ all: [...], tag1: [...], urls: {...} }`).
+pub fn RelatedIndex.from_collections(colls_node: Node) -> RelatedIndex {
+    let url_to_id: Map<str, u64> = Map.new()
+    let coll_to_ids: Map<str, Vec<u64>> = Map.new()
+    let page_urls: Vec<str> = []
+    let page_dates: Vec<DateTimeOffset> = []
+    let page_items: Vec<Node> = []
+
+    let .Obj(colls) = colls_node else {
+        return RelatedIndex.empty()
+    }
+    let min_dt = related_min_date()
+
+    for ce in colls {
+        if ce.value is .List(items) {
+            let ids: Vec<u64> = Vec.with_capacity(items.len())
+            for item in items {
+                let raw_url = ""
+                let dt_opt: Option<DateTimeOffset> = .None
+                if item is .Obj(fields) {
+                    for f in fields {
+                        if f.key == "url" {
+                            if f.value is .Str(u) { raw_url = u.clone() }
+                        } else if f.key == "date" {
+                            dt_opt = f.value.as_date()
+                        }
+                    }
+                }
+                if raw_url.is_empty() {
+                    continue
+                }
+                let norm = normalize_url(raw_url)
+                let pid = if url_to_id.lookup(norm) is .Some(existing) {
+                    existing
+                } else {
+                    let next_id = page_urls.len()
+                    url_to_id.insert(norm.clone(), next_id)
+                    page_urls.push(move norm)
+                    page_dates.push(dt_opt ?? min_dt)
+                    page_items.push(item.clone())
+                    next_id
+                }
+                ids.push(pid)
+            }
+            coll_to_ids.insert(ce.key.clone(), move ids)
+        }
+    }
+
+    RelatedIndex {
+        url_to_id: move url_to_id,
+        coll_to_ids: move coll_to_ids,
+        page_urls: move page_urls,
+        page_dates: move page_dates,
+        page_items: move page_items,
+    }
+}
+
+priv fn related_candidate_better(
+    idx: RelatedIndex,
+    a_id: u64,
+    a_cnt: u32,
+    b_id: u64,
+    b_cnt: u32,
+) -> bool {
+    if a_cnt != b_cnt {
+        return a_cnt > b_cnt
+    }
+    let dcmp = DateTimeOffset.cmp_instant(idx.page_dates[a_id], idx.page_dates[b_id])
+    if !(dcmp is .Equal) {
+        return dcmp is .Greater
+    }
+    cmp_str(idx.page_urls[a_id], idx.page_urls[b_id]) is .Less
+}
+
+/// Find up to `limit` related page IDs sharing the most collections in `names`, excluding `url`.
+/// Ties break by newest `date` first, then ordinal ascending `url` (exact match to Douze `RelatedIndex.Find`).
+pub fn RelatedIndex.find_ids(idx: RelatedIndex, url: str, names: [str], limit: i64) -> Vec<u64> {
+    if limit <= 0i64 || idx.page_urls.is_empty() || names.len == 0u64 {
+        return []
+    }
+    let lim = limit.to_u64()
+    let has_any = false
+    for name in names {
+        if idx.coll_to_ids.contains(name) {
+            has_any = true
+            break
+        }
+    }
+    if !has_any {
+        return []
+    }
+
+    let self_id: Option<u64> = if !url.is_empty() { idx.url_to_id.lookup(url) } else { .None }
+    let n_pages = idx.page_urls.len()
+    let counts: Vec<u32> = Vec.with_capacity(n_pages)
+    for _ in 0..n_pages {
+        counts.push(0u32)
+    }
+
+    for name in names {
+        if idx.coll_to_ids.get_view(name) is .Some(ids) {
+            for pid in ids {
+                counts[pid] = counts[pid] + 1u32
+            }
+        }
+    }
+
+    let cap = std.num.min(lim, 64u64) + 1u64
+    let best_ids: Vec<u64> = Vec.with_capacity(cap)
+    let best_cnts: Vec<u32> = Vec.with_capacity(cap)
+
+    for name in names {
+        if idx.coll_to_ids.get_view(name) is .Some(ids) {
+            for pid in ids {
+                let cnt = counts[pid]
+                if cnt == 0u32 {
+                    continue
+                }
+                counts[pid] = 0u32
+
+                if self_id == .Some(pid) {
+                    continue
+                }
+                let blen = best_ids.len()
+                if blen == lim {
+                    let last_i = lim - 1u64
+                    if cnt < best_cnts[last_i] {
+                        continue
+                    }
+                    if !related_candidate_better(idx, pid, cnt, best_ids[last_i], best_cnts[last_i]) {
+                        continue
+                    }
+                    // Replace tail and sift left into sorted position
+                    let pos = last_i
+                    while pos > 0u64 && related_candidate_better(idx, pid, cnt, best_ids[pos - 1u64], best_cnts[pos - 1u64]) {
+                        best_ids[pos] = best_ids[pos - 1u64]
+                        best_cnts[pos] = best_cnts[pos - 1u64]
+                        pos = pos - 1u64
+                    }
+                    best_ids[pos] = pid
+                    best_cnts[pos] = cnt
+                } else {
+                    best_ids.push(pid)
+                    best_cnts.push(cnt)
+                    let pos = blen
+                    while pos > 0u64 && related_candidate_better(idx, pid, cnt, best_ids[pos - 1u64], best_cnts[pos - 1u64]) {
+                        best_ids[pos] = best_ids[pos - 1u64]
+                        best_cnts[pos] = best_cnts[pos - 1u64]
+                        pos = pos - 1u64
+                    }
+                    best_ids[pos] = pid
+                    best_cnts[pos] = cnt
+                }
+            }
+        }
+    }
+
+    best_ids
+}

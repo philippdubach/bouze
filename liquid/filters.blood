@@ -75,31 +75,26 @@ pub fn apply_douze_filter(
             .Some(.Str(make_absolute_url(root, raw)))
         }
 
-        // Douze Navigation filters
+        // Douze Navigation filters (O(1) pre-indexed URL -> title lookup, zero collections.urls cloning)
         "nav_active" => {
             let page_url = farg_str(args, 0, "")
-            let coll_urls = scopes.resolve_dotted(meta, "collections.urls", fallback)
-            .Some(node_to_liquid(nav_active_filter(liquid_to_node(input), page_url, coll_urls)))
+            .Some(node_to_liquid(nav_active_filter(liquid_to_node(input), page_url, ctx.collection_url_titles)))
         }
         "nav_prev_next" => {
             let page_url = farg_str(args, 0, "")
             let across = fnamed_bool(args, "across", false)
-            let coll_urls = scopes.resolve_dotted(meta, "collections.urls", fallback)
-            .Some(node_to_liquid(nav_prev_next_filter(liquid_to_node(input), page_url, across, coll_urls)))
+            .Some(node_to_liquid(nav_prev_next_filter(liquid_to_node(input), page_url, across, ctx.collection_url_titles)))
         }
         "nav_breadcrumbs" => {
             let page_url = farg_str(args, 0, "")
-            let coll_urls = scopes.resolve_dotted(meta, "collections.urls", fallback)
-            .Some(node_to_liquid(nav_breadcrumbs_filter(liquid_to_node(input), page_url, coll_urls)))
+            .Some(node_to_liquid(nav_breadcrumbs_filter(liquid_to_node(input), page_url, ctx.collection_url_titles)))
         }
         "nav_flatten" => {
-            let coll_urls = scopes.resolve_dotted(meta, "collections.urls", fallback)
-            .Some(node_to_liquid(nav_flatten_filter(liquid_to_node(input), coll_urls)))
+            .Some(node_to_liquid(nav_flatten_filter(liquid_to_node(input), ctx.collection_url_titles)))
         }
         "nav_section" => {
             let page_url = farg_str(args, 0, "")
-            let coll_urls = scopes.resolve_dotted(meta, "collections.urls", fallback)
-            .Some(node_to_liquid(nav_section_filter(liquid_to_node(input), page_url, coll_urls)))
+            .Some(node_to_liquid(nav_section_filter(liquid_to_node(input), page_url, ctx.collection_url_titles)))
         }
         "nav_label" => {
             match input {
@@ -178,17 +173,66 @@ pub fn apply_douze_filter(
             .Some(node_to_liquid(.List(move out)))
         }
         "term" => {
+            if input.is_strict_nil() {
+                return .Some(.Nil)
+            }
             let term_name = input.to_liquid_str()
             let key = farg_str(args, 0, "tags")
-            let tax_root = scopes.resolve(meta, "taxonomies", fallback)
-            let tax_map: Option<Node> = if tax_root is .Some(tr) { tr.obj_get(key) } else { .None }
+            let tax_map = scopes.resolve_props_borrowed(meta, "taxonomies", [key], fallback)
             let entry: Option<Node> = if tax_map is .Some(tm) { tm.obj_get(term_name) } else { .None }
             .Some(node_to_liquid(taxonomy_create_term(term_name, entry)))
+        }
+        "terms" => {
+            let key = farg_str(args, 0, "")
+            if key.is_empty() {
+                fail err("terms needs the key of the names: terms: \"tags\"")
+            }
+            let names = taxonomy_names_from_liquid(input)
+            let tax_map = scopes.resolve_props_borrowed(meta, "taxonomies", [key], fallback)
+            let out: Vec<liquid.Value> = Vec.with_capacity(names.len())
+            for tname in names {
+                let entry: Option<Node> = if tax_map is .Some(tm) { tm.obj_get(tname) } else { .None }
+                out.push(node_to_liquid(taxonomy_create_term(tname, entry)))
+            }
+            .Some(.Array(move out))
+        }
+        "related" => {
+            let limit: i64 = if fpos_arg(args, 0) is .Some(v) && !v.is_strict_nil() {
+                liquid_to_node(v).as_i64() ?? 5i64
+            } else {
+                5i64
+            }
+            if limit <= 0i64 {
+                return .Some(.Array([]))
+            }
+            let url = match scopes.resolve(meta, "url", fallback) {
+                .Some(.Str(u)) => normalize_url(u)
+                _ => ""
+            }
+            let names: Vec<str> = match scopes.resolve(meta, "tags", fallback) {
+                .Some(tn) => taxonomy_names(tn)
+                .None => []
+            }
+            if !ctx.related_index.page_urls.is_empty() {
+                let ids = ctx.related_index.find_ids(url, names.view_of(), limit)
+                let out: Vec<liquid.Value> = Vec.with_capacity(ids.len())
+                for pid in ids {
+                    out.push(node_to_liquid_borrowed(ctx.related_index.page_items[pid]))
+                }
+                return .Some(.Array(move out))
+            }
+            let idx = RelatedIndex.from_collections(liquid_to_node(input))
+            let ids = idx.find_ids(url, names.view_of(), limit)
+            let out: Vec<liquid.Value> = Vec.with_capacity(ids.len())
+            for pid in ids {
+                out.push(node_to_liquid_borrowed(idx.page_items[pid]))
+            }
+            .Some(.Array(move out))
         }
 
         // Douze Content filters: excerpt, reading_time
         "excerpt" => {
-            let html = compute_item_excerpt(liquid_to_node(input), scopes, ctx)
+            let html = compute_item_excerpt_liquid(input, ctx)
             .Some(.RawStr(move html))
         }
         "reading_time" => {
@@ -407,18 +451,49 @@ priv fn make_absolute_url(root: str, url: str) -> str {
     "$trimmed_root$norm_path"
 }
 
-priv fn compute_item_excerpt(item: Node, scopes: ScopeSet, ctx: BuildContext) -> str {
-    if item.obj_get("data") is .Some(data) {
-        if data.obj_get("description") is .Some(.Str(desc)) && !desc.trim().is_empty() {
-            return "<p>${html_encode(desc)}</p>"
+/// Extract distinct non-blank string names directly from a borrowed `liquid.Value` (avoids `liquid_to_node`).
+priv fn taxonomy_names_from_liquid(v: liquid.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    match v {
+        .Array(items) => {
+            for it in items {
+                let s = match it {
+                    .Str(t) | .RawStr(t) => t.clone()
+                    .Int(i) => "$i"
+                    .Float(f) => "$f"
+                    .Bool(b) => if b { "true" } else { "false" }
+                    _ => ""
+                }
+                if !s.trim().is_empty() {
+                    let dup = false
+                    for ex in out {
+                        if ex == s { dup = true; break }
+                    }
+                    if !dup {
+                        out.push(move s)
+                    }
+                }
+            }
         }
+        .Str(t) | .RawStr(t) => {
+            if !t.trim().is_empty() {
+                out.push(t.clone())
+            }
+        }
+        .Int(i) => { out.push("$i") }
+        .Float(f) => { out.push("$f") }
+        .Bool(b) => { out.push(if b { "true" } else { "false" }) }
+        _ => {}
     }
-    let .Some(.Str(inp)) = item.obj_get("inputPath") else { return "" }
-    let .Some(raw_src) = ctx.source_texts.lookup(inp) else { return "" }
+    out
+}
+
+/// Compute the HTML excerpt for a raw Markdown/text source file (used by `excerpt_cache` and uncached fallback).
+pub fn compute_excerpt_from_source(raw_src: str) -> str {
     let fm_res = try { split_frontmatter(raw_src)? }
     let body = match move fm_res {
         .Ok(r) => r.body
-        .Err(_) => raw_src
+        .Err(_) => raw_src.clone()
     }
     let marker_pos: Option<u64> = try { body.find("<!-- more -->")? }
     if marker_pos is .None {
@@ -434,6 +509,59 @@ priv fn compute_item_excerpt(item: Node, scopes: ScopeSet, ctx: BuildContext) ->
     let p_end: Option<u64> = try { rendered.find_from("</p>", ps)? }
     let .Some(pe) = p_end else { return "" }
     rendered[ps..pe + 4].clone()
+}
+
+/// Zero-conversion, cached `excerpt` filter directly on a borrowed `liquid.Value`.
+priv fn compute_item_excerpt_liquid(input: liquid.Value, ctx: BuildContext) -> str {
+    let inp = ""
+    if input is .Object(entries) {
+        for e in entries {
+            if e.key == "data" {
+                if e.value is .Object(dfields) {
+                    for df in dfields {
+                        if df.key == "description" {
+                            match df.value {
+                                .Str(desc) | .RawStr(desc) => {
+                                    if !desc.trim().is_empty() {
+                                        return "<p>${html_encode(desc)}</p>"
+                                    }
+                                }
+                                _ => {}
+                            }
+                            break
+                        }
+                    }
+                }
+            } else if e.key == "inputPath" {
+                match e.value {
+                    .Str(p) | .RawStr(p) => { inp = p.clone() }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if inp.is_empty() {
+        return ""
+    }
+    if ctx.excerpt_cache.lookup(inp) is .Some(cached) {
+        return move cached
+    }
+    let .Some(raw_src) = ctx.source_texts.lookup(inp) else { return "" }
+    compute_excerpt_from_source(raw_src)
+}
+
+priv fn compute_item_excerpt(item: Node, _scopes: ScopeSet, ctx: BuildContext) -> str {
+    if item.obj_get("data") is .Some(data) {
+        if data.obj_get("description") is .Some(.Str(desc)) && !desc.trim().is_empty() {
+            return "<p>${html_encode(desc)}</p>"
+        }
+    }
+    let .Some(.Str(inp)) = item.obj_get("inputPath") else { return "" }
+    if ctx.excerpt_cache.lookup(inp) is .Some(cached) {
+        return move cached
+    }
+    let .Some(raw_src) = ctx.source_texts.lookup(inp) else { return "" }
+    compute_excerpt_from_source(raw_src)
 }
 
 priv fn compute_item_words(item: Node, ctx: BuildContext) -> u64 {

@@ -134,6 +134,24 @@ pub fn ScopeSet.merge_over(mut sc: ScopeSet, other: ScopeSet) {
     }
 }
 
+/// Merge `other` over `sc` by moving its owned folders, site scopes, and default scope (zero cloning).
+pub fn ScopeSet.merge_over_move(mut sc: ScopeSet, move other: ScopeSet) {
+    if !other.folders.is_empty() {
+        sc.add_folders(move other.folders)
+    }
+    if other.default_scope is .Some(d) {
+        sc.default_scope = .Some(move d)
+    }
+    if !other.site.is_empty() {
+        let combined: Vec<SiteScope> = move other.site
+        let prev = std.mem.take(mut sc.site)
+        for s in move prev {
+            combined.push(move s)
+        }
+        sc.site = move combined
+    }
+}
+
 priv fn find_folder_val(folders: Vec<FolderScope>, dir: str, key: str) -> Option<Node> {
     let cur = vpath_dir(dir)
     while !cur.is_empty() {
@@ -210,22 +228,16 @@ pub fn ScopeSet.resolve(sc: ScopeSet, meta: Metadata, key: str, fallback: Option
     .None
 }
 
-/// Resolve a dotted path like `collections.post` or `site.url`.
+/// Resolve a dotted path like `collections.post` or `site.url` without cloning intermediate objects.
 pub fn ScopeSet.resolve_dotted(sc: ScopeSet, meta: Metadata, dotted: str, fallback: Option<Node>) -> Option<Node> {
     let segs = dotted.split(".")
     if segs.is_empty() {
         return .None
     }
-    let .Some(cur) = sc.resolve(meta, segs[0], fallback) else {
-        return .None
+    if segs.len() == 1u64 {
+        return sc.resolve(meta, segs[0], fallback)
     }
-    for i in 1..segs.len() {
-        let .Some(next) = cur.obj_get(segs[i]) else {
-            return .None
-        }
-        cur = move next
-    }
-    .Some(move cur)
+    sc.resolve_props_borrowed(meta, segs[0], segs.view_of()[1..segs.len()], fallback)
 }
 
 /// Walk a read-borrowed `Node` down a list of property names, cloning ONLY the final value.
@@ -261,6 +273,63 @@ priv fn walk_node_props(node: Node, props: [str], idx: u64) -> Option<Node> {
         .Str(s) => {
             if prop == "size" && idx + 1 == props.len() {
                 return .Some(.Int(s.len().to_i64()))
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// Walk a read-borrowed `Node` down `props` and return `.Some(items.len())` if the target is a `Node.List`.
+priv fn walk_node_list_len(node: Node, props: [str], idx: u64) -> Option<u64> {
+    if idx >= props.len() {
+        return match node {
+            .List(items) => .Some(items.len())
+            _ => .None
+        }
+    }
+    let prop = props[idx]
+    match node {
+        .Obj(entries) => {
+            for e in entries {
+                if e.key == prop {
+                    return walk_node_list_len(e.value, props, idx + 1)
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// Walk a read-borrowed `Node` down `props` to a `Node.List`, index `[elem_idx]`, and walk `elem_props`
+/// cloning ONLY the final leaf value.
+priv fn walk_node_list_elem_props(
+    node: Node,
+    props: [str],
+    idx: u64,
+    elem_idx: u64,
+    elem_props: [str],
+) -> Option<Node> {
+    if idx >= props.len() {
+        return match node {
+            .List(items) => {
+                if elem_idx < items.len() {
+                    walk_node_props(items[elem_idx], elem_props, 0u64)
+                } else {
+                    .None
+                }
+            }
+            _ => .None
+        }
+    }
+    let prop = props[idx]
+    match node {
+        .Obj(entries) => {
+            for e in entries {
+                if e.key == prop {
+                    return walk_node_list_elem_props(e.value, props, idx + 1, elem_idx, elem_props)
+                }
             }
             .None
         }
@@ -337,6 +406,161 @@ pub fn ScopeSet.resolve_props_borrowed(sc: ScopeSet, meta: Metadata, root: str, 
             for e in entries {
                 if e.key == root {
                     return walk_node_props(e.value, props, 0)
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Zero-copy borrowed length lookup for `{% for x in collections.all limit: 50 %}` (returns `.Some(len)` iff list).
+pub fn ScopeSet.resolve_list_len_borrowed(
+    sc: ScopeSet,
+    meta: Metadata,
+    root: str,
+    props: [str],
+    fallback: Option<Node>,
+) -> Option<u64> {
+    if meta.own is .Obj(entries) {
+        for e in entries {
+            if e.key == root {
+                return walk_node_list_len(e.value, props, 0u64)
+            }
+        }
+    }
+    let cur = vpath_dir(meta.directory)
+    while !cur.is_empty() {
+        for f in sc.folders {
+            if f.directory == cur {
+                if f.values is .Obj(entries) {
+                    for e in entries {
+                        if e.key == root {
+                            return walk_node_list_len(e.value, props, 0u64)
+                        }
+                    }
+                }
+            }
+        }
+        cur = vpath_parent(cur)
+    }
+    let has_settings_root = if sc.settings is .Some(sn) { sn.obj_has(root) } else { false }
+    if !has_settings_root {
+        for s in sc.site {
+            if s.values is .Obj(entries) {
+                for e in entries {
+                    if e.key == root {
+                        return walk_node_list_len(e.value, props, 0u64)
+                    }
+                }
+            }
+        }
+    } else {
+        if sc.resolve_beyond_own(meta.directory, root) is .Some(val) {
+            return walk_node_list_len(val, props, 0u64)
+        }
+    }
+    if sc.settings is .Some(sn) {
+        if sn is .Obj(entries) {
+            for e in entries {
+                if e.key == root {
+                    return walk_node_list_len(e.value, props, 0u64)
+                }
+            }
+        }
+    }
+    if fallback is .Some(fb) {
+        if fb is .Obj(entries) {
+            for e in entries {
+                if e.key == root {
+                    return walk_node_list_len(e.value, props, 0u64)
+                }
+            }
+        }
+    }
+    if sc.default_scope is .Some(def) {
+        if def is .Obj(entries) {
+            for e in entries {
+                if e.key == root {
+                    return walk_node_list_len(e.value, props, 0u64)
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Zero-copy borrowed element-property lookup for `{% for x in collections.all %}{{ x.data.title }}{% endfor %}`:
+/// clones ONLY the final leaf value at `root.props[elem_idx].elem_props`.
+pub fn ScopeSet.resolve_list_elem_props_borrowed(
+    sc: ScopeSet,
+    meta: Metadata,
+    root: str,
+    props: [str],
+    elem_idx: u64,
+    elem_props: [str],
+    fallback: Option<Node>,
+) -> Option<Node> {
+    if meta.own is .Obj(entries) {
+        for e in entries {
+            if e.key == root {
+                return walk_node_list_elem_props(e.value, props, 0u64, elem_idx, elem_props)
+            }
+        }
+    }
+    let cur = vpath_dir(meta.directory)
+    while !cur.is_empty() {
+        for f in sc.folders {
+            if f.directory == cur {
+                if f.values is .Obj(entries) {
+                    for e in entries {
+                        if e.key == root {
+                            return walk_node_list_elem_props(e.value, props, 0u64, elem_idx, elem_props)
+                        }
+                    }
+                }
+            }
+        }
+        cur = vpath_parent(cur)
+    }
+    let has_settings_root = if sc.settings is .Some(sn) { sn.obj_has(root) } else { false }
+    if !has_settings_root {
+        for s in sc.site {
+            if s.values is .Obj(entries) {
+                for e in entries {
+                    if e.key == root {
+                        return walk_node_list_elem_props(e.value, props, 0u64, elem_idx, elem_props)
+                    }
+                }
+            }
+        }
+    } else {
+        if sc.resolve_beyond_own(meta.directory, root) is .Some(val) {
+            return walk_node_list_elem_props(val, props, 0u64, elem_idx, elem_props)
+        }
+    }
+    if sc.settings is .Some(sn) {
+        if sn is .Obj(entries) {
+            for e in entries {
+                if e.key == root {
+                    return walk_node_list_elem_props(e.value, props, 0u64, elem_idx, elem_props)
+                }
+            }
+        }
+    }
+    if fallback is .Some(fb) {
+        if fb is .Obj(entries) {
+            for e in entries {
+                if e.key == root {
+                    return walk_node_list_elem_props(e.value, props, 0u64, elem_idx, elem_props)
+                }
+            }
+        }
+    }
+    if sc.default_scope is .Some(def) {
+        if def is .Obj(entries) {
+            for e in entries {
+                if e.key == root {
+                    return walk_node_list_elem_props(e.value, props, 0u64, elem_idx, elem_props)
                 }
             }
         }

@@ -48,11 +48,13 @@ pub fn run_layout_step(
         }
     }
 
+    let shared_opts = make_douze_options_with_partials(0u64, ctx, .Html)
+
     let workers = effective_workers(ctx.parallelism, files.len(), 16u64)
     if workers <= 1u64 {
         for i in 0..files.len() {
             if file_chain[i] is .Some(cidx) {
-                render_file_with_chain(mut files[i], chains[cidx], scopes, ctx)?
+                render_file_with_chain(mut files[i], chains[cidx], shared_opts, scopes, ctx)?
             }
         }
     } else {
@@ -67,7 +69,7 @@ pub fn run_layout_step(
                 }
                 let global_i = base + j
                 if file_chain[global_i] is .Some(cidx) {
-                    let r = try { render_file_with_chain(mut chunk[j], chains[cidx], scopes, ctx)? }
+                    let r = try { render_file_with_chain(mut chunk[j], chains[cidx], shared_opts, scopes, ctx)? }
                     if r is .Err(e) {
                         failed.store(true, .Relaxed)
                         first_err.with(|mut slot| {
@@ -96,6 +98,7 @@ pub fn run_layout_step(
 priv fn render_file_with_chain(
     mut f: VirtualFile,
     chain: Vec<ParsedLayoutLayer>,
+    shared_opts: liquid.TemplateOptions,
     scopes: ScopeSet,
     ctx: BuildContext,
 ) fails { BouzeError } {
@@ -105,10 +108,9 @@ priv fn render_file_with_chain(
             cur_content = layer.body.clone()
             continue
         }
-        let cap = layer.body_len + cur_content.len() + 64
         let locals: Vec<(str, LiquidVal)> = [("content", LiquidVal { node: .Str(move cur_content), raw: true })]
         let rendered = try {
-            render_parsed_liquid(layer.template, cap, scopes, f.metadata, .Some(layer.fallback.clone()), ctx, .Html, move locals)?
+            render_parsed_liquid_opts(layer.template, shared_opts, scopes, f.metadata, .Some(layer.fallback.clone()), ctx, move locals)?
         } catch {
             e => fail err("layout '${layer.name}' for '${f.path}': ${e.msg}")
         }

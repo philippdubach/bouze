@@ -18,6 +18,9 @@ priv fn test_ctx() -> BuildContext {
         source_texts: Map.new(),
         collection_indices: [],
         collection_index_ids: Map.new(),
+        collection_url_titles: Map.new(),
+        related_index: RelatedIndex.empty(),
+        excerpt_cache: Map.new(),
         redirect_froms: [],
         redirect_prefixes: [],
     }
@@ -189,7 +192,7 @@ test "links and check-links validate internal links and fragments" {
 
 test "sidebar nav_active marks only first occurrence of duplicate link" {
     let sb = parse_yaml("- label: First\n  items:\n    - /a/\n- label: Second\n  items:\n    - { label: Duplicate A, link: /a/ }\n")?
-    let res = nav_active_filter(sb, "/a/", .None)
+    let res = nav_active_filter(sb, "/a/", Map.new())
     let json_s = res.to_json()
     assert json_s.contains("\"open\":true")
     let first_active: Option<u64> = try { json_s.find("\"active\":true")? }
@@ -437,4 +440,136 @@ test "textmate highlights standalone TOML, Markdown +++ TOML front matter, and e
         assert page.contains("style=\"--0:#005CC5;--1:#79B8FF\">42</span>")
     }
 }
+
+test "strip_unused_captures rewrites unused groups, remaps captures, and guards edge cases" {
+    // 1. No captures -> strips all groups and clears need_caps
+    let caps0: Vec<TmCapture> = []
+    let (p0, nc0) = strip_unused_captures("(foo)(bar)(baz)", mut caps0, false)
+    assert p0 == "(?:foo)(?:bar)(?:baz)"
+    assert !nc0
+
+    // 2. Only group 0 captured -> still strips all sub-groups and clears need_caps
+    let caps_g0: Vec<TmCapture> = [TmCapture { group: 0u64, name: "keyword.test", patterns: [] }]
+    let (pg0, ncg0) = strip_unused_captures("(foo)(bar)", mut caps_g0, false)
+    assert pg0 == "(?:foo)(?:bar)"
+    assert !ncg0
+    assert caps_g0[0].group == 0u64
+
+    // 3. Keeps used group 2 and remaps it to group 1
+    let caps_mid: Vec<TmCapture> = [TmCapture { group: 2u64, name: "entity.name", patterns: [] }]
+    let (pmid, ncmid) = strip_unused_captures("(a)(b)(c)", mut caps_mid, false)
+    assert pmid == "(?:a)(b)(?:c)"
+    assert ncmid
+    assert caps_mid[0].group == 1u64
+
+    // 4. Guards backrefs, named captures, branch reset, (?x), and preserve_for_backref
+    let caps_br: Vec<TmCapture> = []
+    let (pbr, ncbr) = strip_unused_captures("(['\"])foo\\1", mut caps_br, false)
+    assert pbr == "(['\"])foo\\1"
+    assert ncbr
+
+    let caps_named: Vec<TmCapture> = []
+    let (pnamed, ncnamed) = strip_unused_captures("(?<id>[a-z]+)(foo)", mut caps_named, false)
+    assert pnamed == "(?<id>[a-z]+)(foo)"
+    assert ncnamed
+
+    let caps_x: Vec<TmCapture> = []
+    let (px, ncx) = strip_unused_captures("(?x)(foo)", mut caps_x, false)
+    assert px == "(?x)(foo)"
+    assert ncx
+
+    let caps_endbr: Vec<TmCapture> = []
+    let (pebr, ncebr) = strip_unused_captures("(```)", mut caps_endbr, true)
+    assert pebr == "(```)"
+    assert ncebr
+
+    // 5. Literal '[' inside character class (`[^[](a)`) and Oniguruma `&&[` intersection
+    let caps_cls: Vec<TmCapture> = []
+    let (pcls, nccls) = strip_unused_captures("[^[](a)[a-z&&[^(]](b)", mut caps_cls, false)
+    assert pcls == "[^[](?:a)[a-z&&[^(]](?:b)"
+    assert !nccls
+}
+
+test "related index, terms filter, excerpt cache, nav url_titles, and borrowed collections loop" {
+    let p1 = Node.empty_obj()
+    p1.obj_set("url", .Str("/posts/p1/"))
+    p1.obj_set("date", .Date(DateTimeOffset.from_unix(1700000100i64, 0i32)))
+    p1.obj_set("inputPath", .Str("/_content/posts/p1.md"))
+    let d1 = Node.empty_obj(); d1.obj_set("title", .Str("Post One"))
+    p1.obj_set("data", move d1)
+
+    let p2 = Node.empty_obj()
+    p2.obj_set("url", .Str("/posts/p2/"))
+    p2.obj_set("date", .Date(DateTimeOffset.from_unix(1700000200i64, 0i32)))
+    p2.obj_set("inputPath", .Str("/_content/posts/p2.md"))
+    let d2 = Node.empty_obj(); d2.obj_set("title", .Str("Post Two")); d2.obj_set("description", .Str("Custom <desc>"))
+    p2.obj_set("data", move d2)
+
+    let p3 = Node.empty_obj()
+    p3.obj_set("url", .Str("/posts/p3/"))
+    p3.obj_set("date", .Date(DateTimeOffset.from_unix(1700000200i64, 0i32)))
+    p3.obj_set("inputPath", .Str("/_content/posts/p3.md"))
+    let d3 = Node.empty_obj(); d3.obj_set("title", .Str("Post Three"))
+    p3.obj_set("data", move d3)
+
+    let p4 = Node.empty_obj()
+    p4.obj_set("url", .Str("/posts/p4/"))
+    p4.obj_set("date", .Date(DateTimeOffset.from_unix(1700000300i64, 0i32)))
+    p4.obj_set("inputPath", .Str("/_content/posts/p4.md"))
+    let d4 = Node.empty_obj(); d4.obj_set("title", .Str("Post Four"))
+    p4.obj_set("data", move d4)
+
+    // Tags: p1 has [rust, web]; p2 has [rust, web] (2 shared, t=200);
+    // p3 has [rust, web] (2 shared, t=200, url "/posts/p3/" > "/posts/p2/");
+    // p4 has [rust] (1 shared, t=300 -> still ranks behind 2-shared p2/p3).
+    let colls = Node.empty_obj()
+    colls.obj_set("all", .List([p1.clone(), p2.clone(), p3.clone(), p4.clone()]))
+    colls.obj_set("rust", .List([p1.clone(), p2.clone(), p3.clone(), p4.clone()]))
+    colls.obj_set("web", .List([p1.clone(), p2.clone(), p3.clone()]))
+
+    let rel_idx = RelatedIndex.from_collections(colls)
+    let ids = rel_idx.find_ids("/posts/p1/", ["rust", "web"], 3i64)
+    assert ids.len() == 3u64
+    assert rel_idx.page_urls[ids[0]] == "/posts/p2/"
+    assert rel_idx.page_urls[ids[1]] == "/posts/p3/"
+    assert rel_idx.page_urls[ids[2]] == "/posts/p4/"
+    assert rel_idx.find_ids("/posts/p1/", ["rust", "web"], 0i64).is_empty()
+
+    let tax_tags = Node.empty_obj()
+    let rust_meta = Node.empty_obj(); rust_meta.obj_set("label", .Str("Rust Lang"))
+    tax_tags.obj_set("rust", move rust_meta)
+    let taxonomies = Node.empty_obj()
+    taxonomies.obj_set("tags", move tax_tags)
+
+    let site_vals = Node.empty_obj()
+    site_vals.obj_set("collections", move colls)
+    site_vals.obj_set("taxonomies", move taxonomies)
+    let scopes = ScopeSet.empty()
+    scopes.add_site("test", move site_vals)
+
+    let meta = Metadata.new("/posts/")
+    meta.set("url", .Str("/posts/p1/"))
+    meta.set("tags", .List([.Str("rust"), .Str("web"), .Str("rust"), .Str("  ")]))
+
+    let ctx = test_ctx()
+    ctx.related_index = move rel_idx
+    ctx.collection_url_titles.insert("/posts/p1/", "Post One")
+    ctx.excerpt_cache.insert("/_content/posts/p1.md", "<p>Cached excerpt</p>")
+
+    let tpl: Vec<str> = [
+        "terms={% assign ts = tags | terms: 'tags' %}{% for t in ts %}{{ t.slug }}:{{ t.label }};{% endfor %}",
+        " rel={% assign r = collections | related: 2 %}{% for x in r %}{{ x.data.title }},{% endfor %}",
+        " lim={% for p in collections.all limit: 2 %}{{ p.data.title }}|{% endfor %}",
+        " exc={% for p in collections.all limit: 2 %}{{ p | excerpt }}{% endfor %}",
+    ]
+    let res = render_liquid(std.text.join(tpl, ""), scopes, meta, .None, ctx, .Html, false, [])?
+    assert res.output == "terms=rust:Rust Lang;web:web; rel=Post Two,Post Three, lim=Post One|Post Two| exc=<p>Cached excerpt</p><p>Custom &lt;desc&gt;</p>"
+
+    // Pre-indexed nav_active resolves bare link titles from collection_url_titles
+    let sb = parse_yaml("- /posts/p1/\n")?
+    let nav = nav_active_filter(sb, "/posts/p1/", ctx.collection_url_titles)
+    assert nav.to_json().contains("\"label\":\"Post One\"")
+    assert nav.to_json().contains("\"active\":true")
+}
+
 

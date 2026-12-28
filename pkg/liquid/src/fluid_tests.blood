@@ -617,6 +617,9 @@ priv layer TestResolver: Resolver {
         }
         .None
     }
+
+    fn resolve_var_len(_root: str, _props: [str]) -> Option<u64> { .None }
+    fn resolve_var_elem(_root: str, _props: [str], _elem_idx: u64, _elem_props: [str]) -> Option<Value> { .None }
 }
 
 priv layer TestFilters: Filters {
@@ -879,6 +882,55 @@ priv fn run_fluid_test_10() needs { std.tasks.Tasks } fails { Error } {
     for i in 0..32u64 {
         assert outputs[i] == "Item Product... [Bouze]:$i"
     }
+}
+
+priv layer BorrowListResolver(items: Vec<Value>): Resolver {
+    fn resolve_var(_root: str, _props: [str]) -> Option<Value> { .None }
+    fn apply_var_filter(_name: str, _root: str, _props: [str], _args: [FilterArgValue]) -> Option<Value> fails { Error } { .None }
+    fn resolve_var_len(root: str, props: [str]) -> Option<u64> {
+        if root == "collections" && props.len() == 1 && props[0] == "all" {
+            return .Some(items.len())
+        }
+        .None
+    }
+    fn resolve_var_elem(root: str, props: [str], elem_idx: u64, elem_props: [str]) -> Option<Value> {
+        if root == "collections" && props.len() == 1 && props[0] == "all" && elem_idx < items.len() {
+            let mp: Option<str> = .None
+            let v = walk_static_props(items[elem_idx], elem_props, 0u64, false, false, mut mp)
+            if v is .Nil && !elem_props.is_empty() {
+                return .None
+            }
+            return .Some(move v)
+        }
+        .None
+    }
+}
+
+test "fluid: borrowed Resolver and LocalFrame for-loops with limit, offset, reversed, and reassignment" {
+    let items: Vec<Value> = [
+        Value.object([Entry { key: "title", value: .Str("A") }]),
+        Value.object([Entry { key: "title", value: .Str("B") }]),
+        Value.object([Entry { key: "title", value: .Str("C") }]),
+        Value.object([Entry { key: "title", value: .Str("D") }]),
+    ]
+    let tmpl = parse("{% for p in collections.all offset: 1 limit: 2 reversed %}{{ p.title | downcase }}{{ p.missing | default: '!' }}{% endfor %}")?
+    let lctx = TemplateContext.new()
+    let out = provide { DefaultHost } {
+        provide { BorrowListResolver(items) } {
+            render_with_host(tmpl, TemplateOptions.default(), mut lctx)?
+        }
+    }
+    assert out == "c!b!"
+
+    // LocalFrame borrowed loop (unmodified local array)
+    let t_loc = parse("{% assign xs = 'x,y,z' | split: ',' %}{% for v in xs limit: 2 %}[{{ v }}]{% endfor %}")?
+    let lctx2 = TemplateContext.new()
+    assert render(t_loc, mut lctx2)? == "[x][y]"
+
+    // LocalFrame safety: reassigning the iterated local inside the loop must NOT corrupt iteration!
+    let t_mut = parse("{% assign xs = 'a,b,c' | split: ',' %}{% for v in xs %}{{ v }}{% assign xs = 'z' | split: ',' %}{% endfor %}-{{ xs[0] }}")?
+    let lctx3 = TemplateContext.new()
+    assert render(t_mut, mut lctx3)? == "abc-z"
 }
 
 priv fn assert_shareable_val<T: std.Shareable>(_x: T) {}
