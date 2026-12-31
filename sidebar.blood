@@ -1,233 +1,295 @@
 namespace bouze
 
-/// Resolve a bare URL string in a sidebar to `{ label, link }` using pre-indexed URL -> title map.
-priv fn resolve_bare_nav_item(raw_link: str, url_titles: Map<str, str>) -> Node {
-    let norm = normalize_url(raw_link)
-    let title = raw_link.clone()
-    if url_titles.lookup(norm) is .Some(t) && !t.is_empty() {
-        title = move t
-    }
-    let obj = Node.empty_obj()
-    obj.obj_set("label", .Str(move title))
-    obj.obj_set("link", .Str(raw_link.clone()))
-    obj
-}
-
-/// `nav_active`: returns transformed sidebar marking active item (`active: true`) and ancestors (`open: true`),
-/// expanding bare URL strings into `{ label, link }`.
-pub fn nav_active_filter(sidebar: Node, page_url: str, url_titles: Map<str, str>) -> Node {
-    let target = normalize_url(page_url)
-    let found_active = false
-    match sidebar {
-        .List(items) => {
-            let out: Vec<Node> = []
-            for item in items {
-                let (transformed, _) = nav_active_node(item, target, url_titles, mut found_active)
-                out.push(move transformed)
-            }
-            .List(move out)
-        }
-        other => other.clone()
+/// Run the `nav_*` filter `name` on a borrowed sidebar. Returns `.None` when `name` is not one of these filters.
+/// A build calls these filters on each page, so they read `sidebar` in place and copy only what they return.
+pub fn apply_nav_filter(name: str, sidebar: Node, args: [liquid.FilterArgValue], url_titles: Map<str, str>) -> Option<liquid.Value> {
+    match name {
+        "nav_active" => .Some(nav_active_filter(sidebar, farg_str(args, 0, ""), url_titles))
+        "nav_prev_next" => .Some(nav_prev_next_filter(sidebar, farg_str(args, 0, ""), fnamed_bool(args, "across", false), url_titles))
+        "nav_breadcrumbs" => .Some(nav_breadcrumbs_filter(sidebar, farg_str(args, 0, ""), url_titles))
+        "nav_flatten" => .Some(nav_flatten_filter(sidebar, url_titles))
+        "nav_section" => .Some(nav_section_filter(sidebar, farg_str(args, 0, ""), url_titles))
+        _ => .None
     }
 }
 
-priv fn nav_active_node(node: Node, target: str, url_titles: Map<str, str>, mut found_active: bool) -> (Node, bool) {
+/// Same result as `normalize_url(url) == target`, without the copy.
+priv fn url_matches(url: str, target: str) -> bool {
+    if url.ends_with("/index.html") {
+        url[0..url.len() - 10] == target
+    } else if url == "index.html" {
+        target == "/"
+    } else {
+        url == target
+    }
+}
+
+priv fn nav_link_matches(node: Node, target: str) -> bool {
     match node {
-        .Str(raw_link) => {
-            let obj = resolve_bare_nav_item(raw_link, url_titles)
-            let is_act = !found_active && normalize_url(raw_link) == target
-            if is_act {
-                found_active = true
-                obj.obj_set("active", .Bool(true))
-            }
-            (obj, is_act)
-        }
+        .Str(raw_link) => url_matches(raw_link, target)
         .Obj(_) => {
-            let clone = node.clone()
-            let own_active = false
-            if !found_active {
-                if clone.obj_get("link") is .Some(.Str(lnk)) {
-                    if normalize_url(lnk) == target {
-                        own_active = true
-                        found_active = true
-                    }
-                }
-            }
-            let child_active = false
-            if clone.obj_get("items") is .Some(.List(children)) {
-                let new_children: Vec<Node> = []
-                for ch in children {
-                    let (t, hit) = nav_active_node(ch, target, url_titles, mut found_active)
-                    if hit {
-                        child_active = true
-                    }
-                    new_children.push(move t)
-                }
-                clone.obj_set("items", .List(move new_children))
-            }
-            if own_active {
-                clone.obj_set("active", .Bool(true))
-            } else if child_active {
-                clone.obj_set("open", .Bool(true))
-            }
-            (clone, own_active || child_active)
-        }
-        other => (other.clone(), false)
-    }
-}
-
-pub struct FlatNavLeaf {
-    pub link: str,
-    pub group_id: u64,
-    pub node: Node,
-}
-
-priv fn collect_nav_leaves(items: Vec<Node>, parent_gid: u64, mut next_gid: u64, across: bool, url_titles: Map<str, str>, mut out: Vec<FlatNavLeaf>) {
-    for item in items {
-        match item {
-            .Str(raw_link) => {
-                let resolved = resolve_bare_nav_item(raw_link, url_titles)
-                out.push(FlatNavLeaf {
-                    link: normalize_url(raw_link),
-                    group_id: parent_gid,
-                    node: move resolved,
-                })
-            }
-            .Obj(_) => {
-                let has_items = item.obj_get("items") is .Some(.List(_))
-                if across && has_items {
-                    if item.obj_get("link") is .Some(.Str(lnk)) {
-                        out.push(FlatNavLeaf {
-                            link: normalize_url(lnk),
-                            group_id: parent_gid,
-                            node: item.clone(),
-                        })
-                    }
-                }
-                if item.obj_get("items") is .Some(.List(children)) {
-                    let my_gid = next_gid
-                    next_gid = next_gid + 1
-                    collect_nav_leaves(children, my_gid, mut next_gid, across, url_titles, mut out)
-                } else if item.obj_get("link") is .Some(.Str(lnk)) {
-                    out.push(FlatNavLeaf {
-                        link: normalize_url(lnk),
-                        group_id: parent_gid,
-                        node: item.clone(),
-                    })
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// `nav_prev_next`: returns `{ prev, next }` within the same group (or across groups if `across == true`).
-pub fn nav_prev_next_filter(sidebar: Node, page_url: str, across: bool, url_titles: Map<str, str>) -> Node {
-    let .List(items) = sidebar else { return .Null }
-    let leaves: Vec<FlatNavLeaf> = []
-    let next_gid: u64 = 1
-    collect_nav_leaves(items, 0, mut next_gid, across, url_titles, mut leaves)
-
-    let target = normalize_url(page_url)
-    let found: Option<u64> = .None
-    for i in 0..leaves.len() {
-        if leaves[i].link == target {
-            found = .Some(i)
-            break
-        }
-    }
-    let .Some(idx) = found else { return .Null }
-
-    let res = Node.empty_obj()
-    if idx > 0 && (across || leaves[idx - 1].group_id == leaves[idx].group_id) {
-        res.obj_set("prev", leaves[idx - 1].node.clone())
-    } else {
-        res.obj_set("prev", .Null)
-    }
-    if idx + 1 < leaves.len() && (across || leaves[idx + 1].group_id == leaves[idx].group_id) {
-        res.obj_set("next", leaves[idx + 1].node.clone())
-    } else {
-        res.obj_set("next", .Null)
-    }
-    res
-}
-
-/// `nav_breadcrumbs`: path from top-level sidebar item down to active item.
-pub fn nav_breadcrumbs_filter(sidebar: Node, page_url: str, url_titles: Map<str, str>) -> Node {
-    let .List(items) = sidebar else { return Node.empty_list() }
-    let target = normalize_url(page_url)
-    let trail: Vec<Node> = []
-    for item in items {
-        if find_nav_trail(item, target, url_titles, mut trail) {
-            // Reverse trail since find_nav_trail pushes bottom-up
-            let ordered: Vec<Node> = []
-            let i = trail.len()
-            while i > 0 {
-                i = i - 1
-                ordered.push(trail[i].clone())
-            }
-            return .List(move ordered)
-        }
-    }
-    Node.empty_list()
-}
-
-priv fn find_nav_trail(node: Node, target: str, url_titles: Map<str, str>, mut trail: Vec<Node>) -> bool {
-    match node {
-        .Str(raw_link) => {
-            if normalize_url(raw_link) == target {
-                trail.push(resolve_bare_nav_item(raw_link, url_titles))
-                true
+            if node.obj_get_borrowed("link") is .Some(link) && link is .Str(lnk) {
+                url_matches(lnk, target)
             } else {
                 false
             }
-        }
-        .Obj(_) => {
-            if node.obj_get("link") is .Some(.Str(lnk)) {
-                if normalize_url(lnk) == target {
-                    trail.push(node.clone())
-                    return true
-                }
-            }
-            if node.obj_get("items") is .Some(.List(children)) {
-                for ch in children {
-                    if find_nav_trail(ch, target, url_titles, mut trail) {
-                        trail.push(node.clone())
-                        return true
-                    }
-                }
-            }
-            false
         }
         _ => false
     }
 }
 
-/// `nav_flatten`: returns all leaf items in order.
-pub fn nav_flatten_filter(sidebar: Node, url_titles: Map<str, str>) -> Node {
-    let .List(items) = sidebar else { return Node.empty_list() }
-    let leaves: Vec<FlatNavLeaf> = []
-    let next_gid: u64 = 1
-    collect_nav_leaves(items, 0, mut next_gid, false, url_titles, mut leaves)
-    let out: Vec<Node> = []
-    for lf in move leaves {
-        out.push(move lf.node)
+/// Copy one sidebar item. A bare URL becomes `{ label, link }`, with the page title as the label.
+priv fn nav_item_value(node: Node, url_titles: Map<str, str>) -> liquid.Value {
+    match node {
+        .Str(raw_link) => .Object(bare_nav_entries(raw_link, url_titles))
+        other => node_to_liquid_borrowed(other)
     }
-    .List(move out)
 }
 
-/// `nav_section`: returns the top-level section containing `page_url`, or Null.
-pub fn nav_section_filter(sidebar: Node, page_url: str, url_titles: Map<str, str>) -> Node {
-    let .List(items) = sidebar else { return .Null }
+priv fn bare_nav_entries(raw_link: str, url_titles: Map<str, str>) -> Vec<liquid.Entry> {
+    let found: Option<str> = if raw_link.ends_with("index.html") {
+        url_titles.lookup(normalize_url(raw_link))
+    } else {
+        url_titles.lookup(raw_link)
+    }
+    let title = found ?? ""
+    if title.is_empty() {
+        title = raw_link.clone()
+    }
+    let out: Vec<liquid.Entry> = Vec.with_capacity(3)
+    out.push(liquid.Entry { key: "label", value: .Str(move title) })
+    out.push(liquid.Entry { key: "link", value: .Str(raw_link.clone()) })
+    out
+}
+
+priv fn set_nav_flag(mut entries: Vec<liquid.Entry>, key: str) {
+    for i in 0..entries.len() {
+        if entries[i].key == key {
+            entries[i].value = .Bool(true)
+            return
+        }
+    }
+    entries.push(liquid.Entry { key: key.clone(), value: .Bool(true) })
+}
+
+/// `nav_active`: returns transformed sidebar marking active item (`active: true`) and ancestors (`open: true`),
+/// expanding bare URL strings into `{ label, link }`.
+pub fn nav_active_filter(sidebar: Node, page_url: str, url_titles: Map<str, str>) -> liquid.Value {
+    let .List(items) = sidebar else { return node_to_liquid_borrowed(sidebar) }
     let target = normalize_url(page_url)
+    let found_active = false
+    let out: Vec<liquid.Value> = Vec.with_capacity(items.len())
     for item in items {
-        let trail: Vec<Node> = []
-        if find_nav_trail(item, target, url_titles, mut trail) {
-            return match item {
-                .Str(raw) => resolve_bare_nav_item(raw, url_titles)
-                other => other.clone()
+        out.push(nav_active_item(item, target, url_titles, mut found_active))
+    }
+    .Array(move out)
+}
+
+/// Only the first match is active, so an item contains the active page if `found_active` changes to true in it.
+priv fn nav_active_item(node: Node, target: str, url_titles: Map<str, str>, mut found_active: bool) -> liquid.Value {
+    let own_active = !found_active && nav_link_matches(node, target)
+    if own_active {
+        found_active = true
+    }
+    match node {
+        .Str(raw_link) => {
+            let out = bare_nav_entries(raw_link, url_titles)
+            if own_active {
+                set_nav_flag(mut out, "active")
+            }
+            .Object(move out)
+        }
+        .Obj(entries) => {
+            let found_before = found_active
+            let out: Vec<liquid.Entry> = Vec.with_capacity(entries.len() + 1)
+            for e in entries {
+                if e.key == "items" && e.value is .List(children) {
+                    let new_children: Vec<liquid.Value> = Vec.with_capacity(children.len())
+                    for ch in children {
+                        new_children.push(nav_active_item(ch, target, url_titles, mut found_active))
+                    }
+                    out.push(liquid.Entry { key: "items", value: .Array(move new_children) })
+                } else {
+                    out.push(liquid.Entry { key: e.key.clone(), value: node_to_liquid_borrowed(e.value) })
+                }
+            }
+            if own_active {
+                set_nav_flag(mut out, "active")
+            } else if found_active != found_before {
+                set_nav_flag(mut out, "open")
+            }
+            .Object(move out)
+        }
+        other => node_to_liquid_borrowed(other)
+    }
+}
+
+/// Position in a walk over the sidebar leaves in display order.
+priv struct NavWalk {
+    /// Leaves passed so far.
+    count: u64,
+    next_group: u64,
+    prev_group: u64,
+    /// Index and group of the leaf that links to the page.
+    found: Option<u64>,
+    found_group: u64,
+    has_prev: bool,
+    has_next: bool,
+}
+
+/// Find the leaf that links to `target`, and if the leaves before and after it are neighbors.
+/// The walk stops after the leaf that follows the match.
+priv fn find_nav_leaf(items: Vec<Node>, group: u64, target: str, across: bool, mut walk: NavWalk) -> bool {
+    for item in items {
+        let children = item.obj_get_borrowed("items")
+        let has_children = children is .Some(c) && c is .List(_)
+        if is_nav_leaf(item, has_children, across) {
+            if walk.found is .Some(_) {
+                walk.has_next = across || group == walk.found_group
+                return true
+            }
+            if nav_link_matches(item, target) {
+                walk.found = .Some(walk.count)
+                walk.found_group = group
+                walk.has_prev = walk.count > 0 && (across || walk.prev_group == group)
+            }
+            walk.prev_group = group
+            walk.count = walk.count + 1
+        }
+        if children is .Some(c) && c is .List(sub) {
+            let my_group = walk.next_group
+            walk.next_group = walk.next_group + 1
+            if find_nav_leaf(sub, my_group, target, across, mut walk) {
+                return true
             }
         }
     }
-    .Null
+    false
+}
+
+/// A bare URL or an object with a `link` is a leaf. A group with its own `link` is a leaf only when `across` is true.
+priv fn is_nav_leaf(item: Node, has_children: bool, across: bool) -> bool {
+    match item {
+        .Str(_) => true
+        .Obj(_) => {
+            if has_children && !across {
+                return false
+            }
+            item.obj_get_borrowed("link") is .Some(link) && link is .Str(_)
+        }
+        _ => false
+    }
+}
+
+/// Copy the leaves with an index in `from..to` to `out`.
+priv fn copy_nav_leaves(items: Vec<Node>, from: u64, to: u64, across: bool, url_titles: Map<str, str>, mut pos: u64, mut out: Vec<liquid.Value>) {
+    for item in items {
+        if pos >= to {
+            return
+        }
+        let children = item.obj_get_borrowed("items")
+        let has_children = children is .Some(c) && c is .List(_)
+        if is_nav_leaf(item, has_children, across) {
+            if pos >= from && pos < to {
+                out.push(nav_item_value(item, url_titles))
+            }
+            pos = pos + 1
+        }
+        if children is .Some(c) && c is .List(sub) {
+            copy_nav_leaves(sub, from, to, across, url_titles, mut pos, mut out)
+        }
+    }
+}
+
+priv fn nav_leaf_value(items: Vec<Node>, idx: u64, across: bool, url_titles: Map<str, str>) -> liquid.Value {
+    let out: Vec<liquid.Value> = []
+    let pos: u64 = 0
+    copy_nav_leaves(items, idx, idx + 1, across, url_titles, mut pos, mut out)
+    out.pop() ?? .Nil
+}
+
+/// `nav_prev_next`: returns `{ prev, next }` within the same group (or across groups if `across == true`).
+pub fn nav_prev_next_filter(sidebar: Node, page_url: str, across: bool, url_titles: Map<str, str>) -> liquid.Value {
+    let .List(items) = sidebar else { return .Nil }
+    let walk = NavWalk { count: 0, next_group: 1, prev_group: 0, found: .None, found_group: 0, has_prev: false, has_next: false }
+    find_nav_leaf(items, 0, normalize_url(page_url), across, mut walk)
+    let .Some(idx) = walk.found else { return .Nil }
+
+    let prev: liquid.Value = if walk.has_prev { nav_leaf_value(items, idx - 1, across, url_titles) } else { .Nil }
+    let next: liquid.Value = if walk.has_next { nav_leaf_value(items, idx + 1, across, url_titles) } else { .Nil }
+    let out: Vec<liquid.Entry> = Vec.with_capacity(2)
+    out.push(liquid.Entry { key: "prev", value: move prev })
+    out.push(liquid.Entry { key: "next", value: move next })
+    .Object(move out)
+}
+
+/// `nav_breadcrumbs`: path from top-level sidebar item down to active item.
+pub fn nav_breadcrumbs_filter(sidebar: Node, page_url: str, url_titles: Map<str, str>) -> liquid.Value {
+    let trail: Vec<liquid.Value> = []
+    if sidebar is .List(items) {
+        let target = normalize_url(page_url)
+        for item in items {
+            if find_nav_trail(item, target, url_titles, mut trail) {
+                break
+            }
+        }
+    }
+    // `find_nav_trail` adds the active item first
+    let ordered: Vec<liquid.Value> = Vec.with_capacity(trail.len())
+    while !trail.is_empty() {
+        ordered.push(trail.pop() ?? .Nil)
+    }
+    .Array(move ordered)
+}
+
+priv fn find_nav_trail(node: Node, target: str, url_titles: Map<str, str>, mut trail: Vec<liquid.Value>) -> bool {
+    if nav_link_matches(node, target) {
+        trail.push(nav_item_value(node, url_titles))
+        return true
+    }
+    if node.obj_get_borrowed("items") is .Some(c) && c is .List(children) {
+        for ch in children {
+            if find_nav_trail(ch, target, url_titles, mut trail) {
+                trail.push(nav_item_value(node, url_titles))
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// `nav_flatten`: returns all leaf items in order.
+pub fn nav_flatten_filter(sidebar: Node, url_titles: Map<str, str>) -> liquid.Value {
+    let out: Vec<liquid.Value> = []
+    if sidebar is .List(items) {
+        let pos: u64 = 0
+        copy_nav_leaves(items, 0, 0xffffffffffffffffu64, false, url_titles, mut pos, mut out)
+    }
+    .Array(move out)
+}
+
+/// `nav_section`: returns the top-level section containing `page_url`, or Null.
+pub fn nav_section_filter(sidebar: Node, page_url: str, url_titles: Map<str, str>) -> liquid.Value {
+    let .List(items) = sidebar else { return .Nil }
+    let target = normalize_url(page_url)
+    for item in items {
+        if nav_contains(item, target) {
+            return nav_item_value(item, url_titles)
+        }
+    }
+    .Nil
+}
+
+priv fn nav_contains(node: Node, target: str) -> bool {
+    if nav_link_matches(node, target) {
+        return true
+    }
+    if node.obj_get_borrowed("items") is .Some(c) && c is .List(children) {
+        for ch in children {
+            if nav_contains(ch, target) {
+                return true
+            }
+        }
+    }
+    false
 }

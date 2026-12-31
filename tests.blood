@@ -194,7 +194,7 @@ test "links and check-links validate internal links and fragments" {
 
 test "sidebar nav_active marks only first occurrence of duplicate link" {
     let sb = parse_yaml("- label: First\n  items:\n    - /a/\n- label: Second\n  items:\n    - { label: Duplicate A, link: /a/ }\n")?
-    let res = nav_active_filter(sb, "/a/", Map.new())
+    let res = liquid_to_node(nav_active_filter(sb, "/a/", Map.new()))
     let json_s = res.to_json()
     assert json_s.contains("\"open\":true")
     let first_active: Option<u64> = try { json_s.find("\"active\":true")? }
@@ -229,6 +229,49 @@ test "a lookup with a variable key gives the same result as a lookup in a copy" 
 
     let ends = render_liquid("{{ table.rows | first | json }}{{ table.rows | last }}{{ table.none | first }}{% assign table = 'a,b' | split: ',' %}{{ table[1] }}{{ table | last }}", scopes, meta, .None, ctx, .None, false, [])?
     assert ends.output == "{\"id\":\"a\"}textbb"
+}
+
+test "sidebar filters handle nested groups, bare URLs, duplicates, and shadowed variables" {
+    let sidebar = parse_yaml("- label: Guide\n  items:\n    - /a/\n    - { label: B, link: /b/index.html, badge: new }\n    - label: Sub\n      link: /sub/\n      items: [/c/, { label: Again, link: /a/ }]\n- /d/\n")?
+    let site_vals = Node.empty_obj()
+    site_vals.obj_set("sidebar", move sidebar)
+    let scopes = ScopeSet.empty()
+    scopes.add_site("test", move site_vals)
+    let meta = Metadata.new("/")
+    let ctx = test_ctx()
+    ctx.collection_url_titles.insert("/a/", "Page A")
+
+    let group = "{\"label\":\"Guide\",\"items\":[\"/a/\",{\"label\":\"B\",\"link\":\"/b/index.html\",\"badge\":\"new\"},{\"label\":\"Sub\",\"link\":\"/sub/\",\"items\":[\"/c/\",{\"label\":\"Again\",\"link\":\"/a/\"}]}]}"
+    let sub = "{\"label\":\"Sub\",\"link\":\"/sub/\",\"items\":[\"/c/\",{\"label\":\"Again\",\"link\":\"/a/\"}]}"
+    let a = "{\"label\":\"Page A\",\"link\":\"/a/\"}"
+    let b = "{\"label\":\"B\",\"link\":\"/b/index.html\",\"badge\":\"new\"}"
+    let c = "{\"label\":\"/c/\",\"link\":\"/c/\"}"
+    let d = "{\"label\":\"/d/\",\"link\":\"/d/\"}"
+    let again = "{\"label\":\"Again\",\"link\":\"/a/\"}"
+    let cases: Vec<(str, str)> = [
+        ("nav_active: '/a/index.html'", "[{\"label\":\"Guide\",\"items\":[{\"label\":\"Page A\",\"link\":\"/a/\",\"active\":true},$b,{\"label\":\"Sub\",\"link\":\"/sub/\",\"items\":[$c,$again]}],\"open\":true},$d]"),
+        ("nav_active: '/c/' | last", d.clone()),
+        ("nav_prev_next: '/a/'", "{\"prev\":null,\"next\":$b}"),
+        ("nav_prev_next: '/b/'", "{\"prev\":$a,\"next\":null}"),
+        ("nav_prev_next: '/b/', across: true", "{\"prev\":$a,\"next\":$sub}"),
+        ("nav_prev_next: '/d/', across: true", "{\"prev\":$again,\"next\":null}"),
+        ("nav_prev_next: '/none/'", "null"),
+        ("nav_breadcrumbs: '/c/'", "[$group,$sub,$c]"),
+        ("nav_breadcrumbs: '/none/'", "[]"),
+        ("nav_flatten", "[$a,$b,$c,$again,$d]"),
+        ("nav_section: '/c/'", group.clone()),
+        ("nav_section: '/d/'", d.clone()),
+        ("nav_section: '/none/'", "null"),
+    ]
+    for (filter, want) in cases {
+        let direct = render_liquid("{{ sidebar | $filter | json }}", scopes, meta, .None, ctx, .None, false, [])?
+        let copied = render_liquid("{% assign s = sidebar %}{{ s | $filter | json }}", scopes, meta, .None, ctx, .None, false, [])?
+        assert direct.output == want
+        assert copied.output == want
+    }
+
+    let local = render_liquid("{% assign sidebar = 'x' %}{{ sidebar | nav_section: '/a/' | json }}", scopes, meta, .None, ctx, .None, false, [])?
+    assert local.output == "null"
 }
 
 test "feeds write valid rss, atom, and json feed" {
@@ -595,7 +638,7 @@ test "related index, terms filter, excerpt cache, nav url_titles, and borrowed c
 
     // Pre-indexed nav_active resolves bare link titles from collection_url_titles
     let sb = parse_yaml("- /posts/p1/\n")?
-    let nav = nav_active_filter(sb, "/posts/p1/", ctx.collection_url_titles)
+    let nav = liquid_to_node(nav_active_filter(sb, "/posts/p1/", ctx.collection_url_titles))
     assert nav.to_json().contains("\"label\":\"Post One\"")
     assert nav.to_json().contains("\"active\":true")
 }

@@ -213,6 +213,11 @@ priv layer DouzeResolver(
             }
             return .Some(.Array(move out))
         }
+        if props.is_empty() && name.starts_with("nav_") {
+            if scopes.resolve_borrowed(meta, root, fallback) is .Some(sidebar) {
+                return apply_nav_filter(name, sidebar, args, ctx.collection_url_titles)
+            }
+        }
         if args.is_empty() && (name == "first" || name == "last") {
             if scopes.resolve_list_len_borrowed(meta, root, props, fallback) is .Some(len) && len > 0 {
                 let idx = if name == "first" { 0u64 } else { len - 1 }
