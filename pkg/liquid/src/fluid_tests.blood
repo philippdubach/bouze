@@ -620,6 +620,7 @@ priv layer TestResolver: Resolver {
 
     fn resolve_var_len(_root: str, _props: [str]) -> Option<u64> { .None }
     fn resolve_var_elem(_root: str, _props: [str], _elem_idx: u64, _elem_props: [str]) -> Option<Value> { .None }
+    fn lookup_keys(_root: str, _keys: [str]) -> KeyLookup { .Unknown }
 }
 
 priv layer TestFilters: Filters {
@@ -904,6 +905,12 @@ priv layer BorrowListResolver(items: Vec<Value>): Resolver {
         }
         .None
     }
+    fn lookup_keys(root: str, keys: [str]) -> KeyLookup {
+        if root == "first_item" && keys.len() > 0 && !items.is_empty() {
+            return if items[0].obj_get(keys[0], false) is .Some(v) { .Found(move v) } else { .Missing(0) }
+        }
+        .Unknown
+    }
 }
 
 test "fluid: borrowed Resolver and LocalFrame for-loops with limit, offset, reversed, and reassignment" {
@@ -931,6 +938,37 @@ test "fluid: borrowed Resolver and LocalFrame for-loops with limit, offset, reve
     let t_mut = parse("{% assign xs = 'a,b,c' | split: ',' %}{% for v in xs %}{{ v }}{% assign xs = 'z' | split: ',' %}{% endfor %}-{{ xs[0] }}")?
     let lctx3 = TemplateContext.new()
     assert render(t_mut, mut lctx3)? == "abc-z"
+}
+
+test "fluid: a dynamic index uses Resolver without a read of the full variable" {
+    // `BorrowListResolver.resolve_var` always returns `.None`, so a read of the full variable gives no output
+    let items: Vec<Value> = [
+        Value.object([Entry { key: "title", value: .Str("A") }]),
+        Value.object([Entry { key: "title", value: .Str("B") }]),
+    ]
+    let src = "{% assign i = 1 %}{% assign k = 'title' %}{% assign gone = 'gone' %}{{ collections.all[0].title }}{{ collections.all[i][k] }}{{ collections.all[-1].title }}[{{ collections.all[7].title }}]{{ first_item[k] }}[{{ first_item[gone].x }}]"
+    let lctx = TemplateContext.new()
+    let out = provide { DefaultHost } {
+        provide { BorrowListResolver(items) } {
+            render_with_host(parse(src)?, TemplateOptions.default(), mut lctx)?
+        }
+    }
+    assert out == "ABB[]A[]"
+
+    let strict = TemplateOptions.default()
+    strict.strict_variables = true
+    let lctx2 = TemplateContext.new()
+    let r = try {
+        provide { DefaultHost } {
+            provide { BorrowListResolver(items) } {
+                render_with_host(parse("{% assign gone = 'gone' %}{{ first_item[gone] }}")?, strict, mut lctx2)?
+            }
+        }
+    }
+    assert r is .Err(_)
+    if r is .Err(e) {
+        assert e.format().contains("Undefined variable 'gone'")
+    }
 }
 
 priv fn assert_shareable_val<T: std.Shareable>(_x: T) {}

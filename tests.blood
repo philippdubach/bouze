@@ -205,6 +205,32 @@ test "sidebar nav_active marks only first occurrence of duplicate link" {
     }
 }
 
+test "a lookup with a variable key gives the same result as a lookup in a copy" {
+    let table = parse_yaml("ann: { url: /ann/, tags: [x, y] }\n'3': three\nbob: null\nrows: [{ id: a }, [1, 2], text]\nword: héllo\n")?
+    let site_vals = Node.empty_obj()
+    site_vals.obj_set("table", move table)
+    let scopes = ScopeSet.empty()
+    scopes.add_site("test", move site_vals)
+    let meta = Metadata.new("/")
+    let ctx = test_ctx()
+
+    let keys = "{% assign ann = 'ann' %}{% assign gone = 'gone' %}{% assign rows = 'rows' %}{% assign n = 1 %}{% assign word = 'word' %}{% assign size = 'size' %}{% assign last = 'last' %}"
+    let paths: Vec<str> = [
+        "[ann].url", "[ann].tags[n]", "[ann].tags.size", "[ann][size]", "[ann].tags[last]", "['ann'].tags[-1]",
+        "[gone]", "[gone].url", "[ann].gone", "[none]", "[3]", "['3']", "['bob']", "['bob'].url", "[size]",
+        "[rows][0].id", "[rows][n][n]", "[rows][n].size", "[rows][-1]", "[rows][9]", "[rows][9].id", "[rows][none]", "[rows][gone]",
+        "[word]", "[word].size", "[word][0]", "['first']", "['empty']",
+    ]
+    for p in paths {
+        let direct = render_liquid("$keys{{ table$p | json }}", scopes, meta, .None, ctx, .Html, false, [])?
+        let copied = render_liquid("$keys{% assign c = table %}{{ c$p | json }}", scopes, meta, .None, ctx, .Html, false, [])?
+        assert direct.output == copied.output
+    }
+
+    let ends = render_liquid("{{ table.rows | first | json }}{{ table.rows | last }}{{ table.none | first }}{% assign table = 'a,b' | split: ',' %}{{ table[1] }}{{ table | last }}", scopes, meta, .None, ctx, .None, false, [])?
+    assert ends.output == "{\"id\":\"a\"}textbb"
+}
+
 test "feeds write valid rss, atom, and json feed" {
     let dt = parse_datetime("2026-12-27T12:00:00Z") ?? DateTimeOffset.from_unix(0i64, 0i32)
     let feed = Feed {
