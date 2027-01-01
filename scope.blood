@@ -236,8 +236,13 @@ pub fn ScopeSet.merge_over_move(mut sc: ScopeSet, move other: ScopeSet) {
     }
 }
 
+/// First folder in the chain from `dir` up to `/`. The text is empty if no folder has values.
+priv fn folder_chain_start(folders: Vec<FolderScope>, dir: str) -> str {
+    if folders.is_empty() { "" } else { vpath_dir(dir) }
+}
+
 priv fn find_folder_val(folders: Vec<FolderScope>, dir: str, key: str) -> Option<Node> {
-    let cur = vpath_dir(dir)
+    let cur = folder_chain_start(folders, dir)
     while !cur.is_empty() {
         for f in folders {
             if f.directory == cur {
@@ -476,7 +481,7 @@ pub fn ScopeSet.resolve_bool(sc: ScopeSet, meta: Metadata, key: str) -> Option<b
             }
         }
     }
-    let cur = vpath_dir(meta.directory)
+    let cur = folder_chain_start(sc.folders, meta.directory)
     while !cur.is_empty() {
         for f in sc.folders {
             if f.directory == cur {
@@ -526,7 +531,7 @@ pub fn ScopeSet.has_non_null(sc: ScopeSet, meta: Metadata, key: str) -> bool {
             }
         }
     }
-    let cur = vpath_dir(meta.directory)
+    let cur = folder_chain_start(sc.folders, meta.directory)
     while !cur.is_empty() {
         for f in sc.folders {
             if f.directory == cur {
@@ -578,7 +583,7 @@ pub fn ScopeSet.resolve_props_borrowed(sc: ScopeSet, meta: Metadata, root: str, 
         }
     }
     // 2. Folder chain
-    let cur = vpath_dir(meta.directory)
+    let cur = folder_chain_start(sc.folders, meta.directory)
     while !cur.is_empty() {
         for f in sc.folders {
             if f.directory == cur {
@@ -738,7 +743,7 @@ pub fn ScopeSet.locate(sc: ScopeSet, meta: Metadata, key: str, props: [str], fal
     if sc.settings is .Some(sn) && sn.obj_has(key) {
         return .None
     }
-    let cur = vpath_dir(meta.directory)
+    let cur = folder_chain_start(sc.folders, meta.directory)
     while !cur.is_empty() {
         for i in 0..sc.folders.len() {
             if sc.folders[i].directory == cur {
@@ -850,7 +855,7 @@ pub fn ScopeSet.resolve_list_len_borrowed(
             }
         }
     }
-    let cur = vpath_dir(meta.directory)
+    let cur = folder_chain_start(sc.folders, meta.directory)
     while !cur.is_empty() {
         for f in sc.folders {
             if f.directory == cur {
@@ -929,7 +934,7 @@ pub fn ScopeSet.resolve_list_elem_props_borrowed(
             }
         }
     }
-    let cur = vpath_dir(meta.directory)
+    let cur = folder_chain_start(sc.folders, meta.directory)
     while !cur.is_empty() {
         for f in sc.folders {
             if f.directory == cur {
