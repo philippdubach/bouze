@@ -909,6 +909,10 @@ test "paginate evaluates liquid tags in title/description and shares hrefs/pages
         // Render page 2 with Liquid to verify PaginationSet resolves hrefs & pages transparently
         let lr = render_liquid(res.files[2].text, scopes, res.files[2].metadata, .None, ctx, .Html, false, [])?
         assert lr.output == "href0=/blog/index.html|n=3|p1=2"
+
+        let keyed = "{% assign k = 'hrefs' %}{{ pagination[k] | size }}{{ pagination[k][0] }}{% assign k = 'pages' %}{{ pagination[k] | size }}{% assign p = pagination %}{{ p.hrefs[1] }}{{ p[k] | size }}"
+        let kr = render_liquid(keyed, scopes, res.files[2].metadata, .None, ctx, .Html, false, [])?
+        assert kr.output == "3/blog/index.html3/blog/p1/index.html3"
     }
 }
 

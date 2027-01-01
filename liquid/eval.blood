@@ -305,6 +305,10 @@ priv layer DouzeResolver(
     }
 
     fn lookup_keys(root: str, keys: [str]) -> liquid.KeyLookup {
+        // `resolve_var` adds the shared lists of a `PaginationSet` to this variable
+        if root == "pagination" && !ctx.pagination_sets.is_empty() {
+            return .Unknown
+        }
         match scopes.resolve_borrowed(meta, root, fallback) {
             .Some(node) => lookup_node_keys(node, keys, 0)
             .None => .Unknown
