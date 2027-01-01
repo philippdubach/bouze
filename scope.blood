@@ -839,17 +839,26 @@ pub fn ScopeSet.resolve_collection_neighbor_borrowed(
                             if ce.key == prop {
                                 if ce.value is .List(items) && !items.is_empty() {
                                     let sig = collection_sig(items)
-                                    let found_idx: Option<u64> = if ctx.collection_index_ids.lookup(sig) is .Some(cid) {
-                                        ctx.collection_indices[cid].lookup(target_url)
-                                    } else {
-                                        let r: Option<u64> = .None
+                                    let cid_opt = ctx.collection_index_ids.lookup("tag:$prop\x01$sig")
+                                    if cid_opt is .None {
+                                        cid_opt = ctx.collection_index_ids.lookup(sig)
+                                    }
+                                    let found_idx: Option<u64> = .None
+                                    if cid_opt is .Some(cid) {
+                                        if ctx.collection_indices[cid].lookup(target_url) is .Some(cand)
+                                            && cand < items.len()
+                                            && collection_item_url(items[cand]) == target_url
+                                        {
+                                            found_idx = .Some(cand)
+                                        }
+                                    }
+                                    if found_idx is .None {
                                         for i in 0..items.len() {
                                             if collection_item_url(items[i]) == target_url {
-                                                r = .Some(i)
+                                                found_idx = .Some(i)
                                                 break
                                             }
                                         }
-                                        r
                                     }
                                     if found_idx is .Some(i) {
                                         let ni = i.to_i64() + offset

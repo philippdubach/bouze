@@ -312,45 +312,54 @@ priv fn run_highlight_with_loaded(
         tab_width: opts.tab_width,
     }
 
-    // Pre-filter indices of HTML files that actually contain `<pre` so parallel chunks stay balanced
-    // even when code blocks cluster on a subset of pages.
-    let target_indices: Vec<u64> = []
-    for i in 0..files.len() {
-        let f = files[i]
-        if !f.is_binary && match_set.is_match(f.path) && f.text.contains("<pre") {
-            target_indices.push(i)
-        }
-    }
-
-    let workers = effective_workers(parallelism, target_indices.len(), 8u64)
+    let workers = effective_workers(parallelism, files.len(), 8u64)
     if workers <= 1u64 {
         let worker = tm_worker_new()?
-        for fi in target_indices {
-            if highlight_html_code_blocks(files[fi].text, eng, mut worker, settings) is .Some(rewritten) {
-                files[fi].text = move rewritten
+        for i in 0..files.len() {
+            if !files[i].is_binary && match_set.is_match(files[i].path) && files[i].text.contains("<pre") {
+                if highlight_html_code_blocks(files[i].text, eng, mut worker, settings) is .Some(rewritten) {
+                    files[i].text = move rewritten
+                }
             }
         }
     } else {
-        // Interleaved strided assignment across workers balances uneven code-heavy pages with zero mutex contention!
-        let results = std.tasks.run_workers(workers, |wid| {
-            let local_out: Vec<(u64, str)> = []
-            let worker_opt: Option<TmWorker> = try { tm_worker_new()? }
-            let .Some(worker) = move worker_opt else { return move local_out }
-            let k = wid
-            while k < target_indices.len() {
-                let fi = target_indices[k]
-                if highlight_html_code_blocks(files[fi].text, eng, mut worker, settings) is .Some(rewritten) {
-                    local_out.push((fi, move rewritten))
-                }
-                k = k + workers
-            }
-            move local_out
-        })
-        for batch in move results {
-            for pair in move batch {
-                files[pair.0].text = move pair.1
-            }
+        // Mutate `files` in place via work-stealing chunks so unhighlighted HTML is freed immediately
+        // instead of holding all highlighted pages in a second buffer, while reusing one `TmWorker` per thread.
+        let pool_init: Vec<TmWorker> = Vec.with_capacity(workers)
+        for _ in 0..workers {
+            pool_init.push(tm_worker_new()?)
         }
+        let pool: std.sync.Mutex<Vec<TmWorker>> = std.sync.Mutex.new(move pool_init)
+        let cl = std.num.max(files.len() / (workers * 4u64), 8u64)
+        std.tasks.par_for_chunks_mut(mut files, cl, |_, mut chunk| {
+            let w_opt: Option<TmWorker> = pool.with(|mut p| {
+                if !p.is_empty() {
+                    let popped: Option<TmWorker> = try { p.pop()? }
+                    move popped
+                } else {
+                    .None
+                }
+            })
+            let worker = match move w_opt {
+                .Some(w) => move w
+                .None => {
+                    let fresh: Option<TmWorker> = try { tm_worker_new()? }
+                    let .Some(w) = move fresh else { return }
+                    move w
+                }
+            }
+            for j in 0..chunk.len() {
+                if !chunk[j].is_binary && match_set.is_match(chunk[j].path) && chunk[j].text.contains("<pre") {
+                    if highlight_html_code_blocks(chunk[j].text, eng, mut worker, settings) is .Some(rewritten) {
+                        chunk[j].text = move rewritten
+                    }
+                }
+            }
+            pool.with(|mut p| {
+                p.push(move worker)
+            })
+        })
+        let _ = pool.into_inner()
     }
 
     if !opts.stylesheet.is_empty() {

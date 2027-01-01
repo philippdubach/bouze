@@ -844,17 +844,25 @@ priv fn fnv1a_feed_str(mut h: u64, s: str) {
     h = (h ^ 0xFFu64) * 1099511628211u64
 }
 
+/// Strictly O(1) collection fingerprint sampling up to 5 evenly-spaced positions (0, n/4, n/2, 3n/4, n-1).
+/// Always hashes every item when `n <= 5`; callers verify `collection_item_url(items[idx]) == target` so collisions cannot return a wrong neighbor.
 pub fn collection_sig(items: Vec<Node>) -> str {
     let n = items.len()
     if n == 0 { return "0" }
     let h: u64 = 14695981039346656037u64
-    let first = ""
-    let last = ""
-    for i in 0..n {
-        let u = collection_item_url(items[i])
-        fnv1a_feed_str(mut h, u)
-        if i == 0 { first = u.clone() }
-        if i + 1 == n { last = move u }
+    let first = collection_item_url(items[0])
+    let last = if n == 1 { first.clone() } else { collection_item_url(items[n - 1]) }
+    fnv1a_feed_str(mut h, first)
+    if n <= 5 {
+        for i in 1..n {
+            let u = if i + 1 == n { last.clone() } else { collection_item_url(items[i]) }
+            fnv1a_feed_str(mut h, u)
+        }
+    } else {
+        fnv1a_feed_str(mut h, collection_item_url(items[n / 4]))
+        fnv1a_feed_str(mut h, collection_item_url(items[n / 2]))
+        fnv1a_feed_str(mut h, collection_item_url(items[(n * 3) / 4]))
+        fnv1a_feed_str(mut h, last)
     }
     "$n\x01$h\x01$first\x01$last"
 }
@@ -883,8 +891,14 @@ priv fn collection_neighbor(
 
     let sig = collection_sig(items)
     if ctx.collection_index_ids.lookup(sig) is .Some(cid) {
-        found_idx = ctx.collection_indices[cid].lookup(target)
-    } else {
+        if ctx.collection_indices[cid].lookup(target) is .Some(cand)
+            && cand < items.len()
+            && collection_item_url(items[cand]) == target
+        {
+            found_idx = .Some(cand)
+        }
+    }
+    if found_idx is .None {
         for i in 0..items.len() {
             if collection_item_url(items[i]) == target {
                 found_idx = .Some(i)
