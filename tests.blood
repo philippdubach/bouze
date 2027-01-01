@@ -277,6 +277,10 @@ test "sidebar filters handle nested groups, bare URLs, duplicates, and shadowed 
 
     let local = render_liquid("{% assign sidebar = 'x' %}{{ sidebar | nav_section: '/a/' | json }}", scopes, meta, .None, ctx, .None, false, [])?
     assert local.output == "null"
+
+    // A counter also hides the sidebar
+    let counter = render_liquid("{% increment sidebar %}{{ sidebar | nav_section: '/a/' | json }}", scopes, meta, .None, ctx, .None, false, [])?
+    assert counter.output == "0null"
 }
 
 test "feeds write valid rss, atom, and json feed" {

@@ -971,6 +971,28 @@ test "fluid: a dynamic index uses Resolver without a read of the full variable" 
     }
 }
 
+test "fluid: a counter, a global value, or a custom filter has priority over a host filter" {
+    let src = "{{ host_site | fast_count }}"
+    provide { DefaultHost } {
+        provide { TestResolver } {
+            let host = TemplateContext.new()
+            assert render_with_host(parse(src)?, TemplateOptions.default(), mut host)? == "42"
+
+            let counter = TemplateContext.new()
+            assert render_with_host(parse("{% increment host_site %}$src")?, TemplateOptions.default(), mut counter)? == "01"
+
+            let opts = TemplateOptions.default()
+            opts.global_values.push(Entry { key: "host_site", value: .Str("global") })
+            let global = TemplateContext.new()
+            assert render_with_host(parse(src)?, opts, mut global)? == "global"
+
+            let custom = TemplateContext.new()
+            custom.add_filter("fast_count", custom_shout_filter)
+            assert render_with_host(parse(src)?, TemplateOptions.default(), mut custom)? == "!"
+        }
+    }
+}
+
 priv fn assert_shareable_val<T: std.Shareable>(_x: T) {}
 test "fluid: context reuse, overrides, concurrency, lazy ranges, nested loops, and fast paths" {
     provide { std.tasks.PoolTasks } {

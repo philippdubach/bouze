@@ -2903,6 +2903,23 @@ priv fn handle_undefined_var(name: str, options: TemplateOptions) -> Value needs
     .Undefined
 }
 
+/// Return `true` if only `Resolver` can supply `root`.
+/// Local variables, context data, counters, and global values hide the variable of the host.
+priv fn resolver_owns_root(root: str, st: EvalState, options: TemplateOptions, ctx: TemplateContext) -> bool {
+    if options.case_insensitive_keys || st.has_local_or_data(root, ctx, false) {
+        return false
+    }
+    if st.counters.lookup(root) is .Some(_) {
+        return false
+    }
+    for e in options.global_values {
+        if e.key == root {
+            return false
+        }
+    }
+    true
+}
+
 /// Resolve `root.a[b].c` through `Resolver` without a copy of the full `root` value.
 /// `next_step` becomes the first step that the caller must still apply.
 /// `.None` means that the caller must read `root` and apply all steps.
@@ -2914,16 +2931,8 @@ priv fn try_resolve_steps(
     ctx: TemplateContext,
     mut next_step: u64,
 ) -> Option<Value> from {} needs { Host } fails { Error } {
-    if options.case_insensitive_keys || st.is_render_isolated || st.has_local_or_data(root, ctx, false) {
+    if st.is_render_isolated || !resolver_owns_root(root, st, options, ctx) {
         return .None
-    }
-    if st.counters.lookup(root) is .Some(_) {
-        return .None
-    }
-    for e in options.global_values {
-        if e.key == root {
-            return .None
-        }
     }
 
     let keys: Vec<str> = Vec.with_capacity(steps.len())
@@ -2997,7 +3006,13 @@ priv fn try_var_filter_on_expr(
     mut has_saved: bool,
 ) -> Option<Value> from {} needs { Host } fails { Error } {
     if input is .Var { root, static_props, all_static_props, .. } && !root.is_empty() && all_static_props {
-        if !st.has_local_or_data(root, ctx, options.case_insensitive_keys) {
+        // A custom filter of the context has priority over a filter of the host
+        for cf in ctx.custom_filters {
+            if cf.name == first_call.name {
+                return .None
+            }
+        }
+        if resolver_owns_root(root, st, options, ctx) {
             for a in first_call.args {
                 let av = eval_expr(a.value, mut st, options, ctx)?
                 saved_args.push(FilterArgValue { name: a.name.clone(), value: move av })
