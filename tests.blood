@@ -199,7 +199,7 @@ test "links and check-links validate internal links and fragments" {
 
 test "sidebar nav_active marks only first occurrence of duplicate link" {
     let sb = parse_yaml("- label: First\n  items:\n    - /a/\n- label: Second\n  items:\n    - { label: Duplicate A, link: /a/ }\n")?
-    let res = nav_active_filter(sb, "/a/", Map.new())
+    let res = liquid_to_node(nav_active_filter(sb, "/a/", Map.new()))
     let json_s = res.to_json()
     assert json_s.contains("\"open\":true")
     let first_active: Option<u64> = try { json_s.find("\"active\":true")? }
@@ -208,6 +208,84 @@ test "sidebar nav_active marks only first occurrence of duplicate link" {
         let second_active: Option<u64> = try { json_s.find_from("\"active\":true", pos + 10)? }
         assert second_active is .None
     }
+}
+
+test "a lookup with a variable key gives the same result as a lookup in a copy" {
+    let table = parse_yaml("ann: { url: /ann/, tags: [x, y] }\n'3': three\nbob: null\nrows: [{ id: a }, [1, 2], text]\nword: héllo\nodd: { é: é }\n")?
+    let site_vals = Node.empty_obj()
+    site_vals.obj_set("table", move table)
+    let scopes = ScopeSet.empty()
+    scopes.add_site("test", move site_vals)
+    let meta = Metadata.new("/")
+    let ctx = test_ctx()
+
+    let keys = "{% assign ann = 'ann' %}{% assign gone = 'gone' %}{% assign rows = 'rows' %}{% assign n = 1 %}{% assign word = 'word' %}{% assign size = 'size' %}{% assign last = 'last' %}"
+    let paths: Vec<str> = [
+        "[ann].url", "[ann].tags[n]", "[ann].tags.size", "[ann][size]", "[ann].tags[last]", "['ann'].tags[-1]",
+        "[gone]", "[gone].url", "[ann].gone", "[none]", "[3]", "['3']", "['bob']", "['bob'].url", "[size]",
+        "[rows][0].id", "[rows][n][n]", "[rows][n].size", "[rows][-1]", "[rows][9]", "[rows][9].id", "[rows][none]", "[rows][gone]",
+        "[word]", "[word].size", "[word][0]", "['first']", "['empty']",
+        "[table.ann]", "[table.ann].url", ".rows[table.odd]", ".word[table.odd]", "[word][table.odd]", "['3'][table.rows].url",
+    ]
+    for p in paths {
+        let direct = render_liquid("$keys{{ table$p | json }}", scopes, meta, .None, ctx, .Html, false, [])?
+        let copied = render_liquid("$keys{% assign c = table %}{{ c$p | json }}", scopes, meta, .None, ctx, .Html, false, [])?
+        assert direct.output == copied.output
+    }
+
+    let ends = render_liquid("{{ table.rows | first | json }}{{ table.rows | last }}{{ table.none | first }}{% assign table = 'a,b' | split: ',' %}{{ table[1] }}{{ table | last }}", scopes, meta, .None, ctx, .None, false, [])?
+    assert ends.output == "{\"id\":\"a\"}textbb"
+}
+
+test "sidebar filters handle nested groups, bare URLs, duplicates, and shadowed variables" {
+    let sidebar = parse_yaml("- label: Guide\n  items:\n    - /a/\n    - { label: B, link: /b/index.html, badge: new }\n    - label: Sub\n      link: /sub/\n      items: [/c/, { label: Again, link: /a/ }]\n- /d/\n")?
+    let site_vals = Node.empty_obj()
+    site_vals.obj_set("sidebar", move sidebar)
+    let scopes = ScopeSet.empty()
+    scopes.add_site("test", move site_vals)
+    let meta = Metadata.new("/")
+    let ctx = test_ctx()
+    ctx.collection_url_titles.insert("/a/", "Page A")
+
+    let group = "{\"label\":\"Guide\",\"items\":[\"/a/\",{\"label\":\"B\",\"link\":\"/b/index.html\",\"badge\":\"new\"},{\"label\":\"Sub\",\"link\":\"/sub/\",\"items\":[\"/c/\",{\"label\":\"Again\",\"link\":\"/a/\"}]}]}"
+    let sub = "{\"label\":\"Sub\",\"link\":\"/sub/\",\"items\":[\"/c/\",{\"label\":\"Again\",\"link\":\"/a/\"}]}"
+    let a = "{\"label\":\"Page A\",\"link\":\"/a/\"}"
+    let b = "{\"label\":\"B\",\"link\":\"/b/index.html\",\"badge\":\"new\"}"
+    let c = "{\"label\":\"/c/\",\"link\":\"/c/\"}"
+    let d = "{\"label\":\"/d/\",\"link\":\"/d/\"}"
+    let again = "{\"label\":\"Again\",\"link\":\"/a/\"}"
+    let cases: Vec<(str, str)> = [
+        ("nav_active: '/a/index.html'", "[{\"label\":\"Guide\",\"items\":[{\"label\":\"Page A\",\"link\":\"/a/\",\"active\":true},$b,{\"label\":\"Sub\",\"link\":\"/sub/\",\"items\":[$c,$again]}],\"open\":true},$d]"),
+        ("nav_active: '/c/' | last", d.clone()),
+        ("nav_prev_next: '/a/'", "{\"prev\":null,\"next\":$b}"),
+        ("nav_prev_next: '/b/'", "{\"prev\":$a,\"next\":null}"),
+        ("nav_prev_next: '/b/', across: true", "{\"prev\":$a,\"next\":$sub}"),
+        ("nav_prev_next: '/d/', across: true", "{\"prev\":$again,\"next\":null}"),
+        ("nav_prev_next: '/none/'", "null"),
+        ("nav_breadcrumbs: '/c/'", "[$group,$sub,$c]"),
+        ("nav_breadcrumbs: '/none/'", "[]"),
+        ("nav_flatten", "[$a,$b,$c,$again,$d]"),
+        ("nav_section: '/c/'", group.clone()),
+        ("nav_section: '/d/'", d.clone()),
+        ("nav_section: '/none/'", "null"),
+    ]
+    for (filter, want) in cases {
+        let direct = render_liquid("{{ sidebar | $filter | json }}", scopes, meta, .None, ctx, .None, false, [])?
+        let copied = render_liquid("{% assign s = sidebar %}{{ s | $filter | json }}", scopes, meta, .None, ctx, .None, false, [])?
+        assert direct.output == want
+        assert copied.output == want
+    }
+
+    let local = render_liquid("{% assign sidebar = 'x' %}{{ sidebar | nav_section: '/a/' | json }}", scopes, meta, .None, ctx, .None, false, [])?
+    assert local.output == "null"
+
+    // A JSON object can contain a key two times. Only the first `items` counts.
+    let twice = nav_active_filter(parse_json("[{\"items\":[\"/a/\"],\"items\":[\"/b/\"]}]")?, "/b/", ctx.collection_url_titles)
+    assert twice.to_json() == "[{\"items\":[$a],\"items\":[\"/b/\"]}]"
+
+    // A counter also hides the sidebar
+    let counter = render_liquid("{% increment sidebar %}{{ sidebar | nav_section: '/a/' | json }}", scopes, meta, .None, ctx, .None, false, [])?
+    assert counter.output == "0null"
 }
 
 test "feeds write valid rss, atom, and json feed" {
@@ -574,7 +652,7 @@ test "related index, terms filter, excerpt cache, nav url_titles, and borrowed c
 
     // Pre-indexed nav_active resolves bare link titles from collection_url_titles
     let sb = parse_yaml("- /posts/p1/\n")?
-    let nav = nav_active_filter(sb, "/posts/p1/", ctx.collection_url_titles)
+    let nav = liquid_to_node(nav_active_filter(sb, "/posts/p1/", ctx.collection_url_titles))
     assert nav.to_json().contains("\"label\":\"Post One\"")
     assert nav.to_json().contains("\"active\":true")
 }
@@ -836,6 +914,10 @@ test "paginate evaluates liquid tags in title/description and shares hrefs/pages
         // Render page 2 with Liquid to verify PaginationSet resolves hrefs & pages transparently
         let lr = render_liquid(res.files[2].text, scopes, res.files[2].metadata, .None, ctx, .Html, false, [])?
         assert lr.output == "href0=/blog/index.html|n=3|p1=2"
+
+        let keyed = "{% assign k = 'hrefs' %}{{ pagination[k] | size }}{{ pagination[k][0] }}{% assign k = 'pages' %}{{ pagination[k] | size }}{% assign p = pagination %}{{ p.hrefs[1] }}{{ p[k] | size }}"
+        let kr = render_liquid(keyed, scopes, res.files[2].metadata, .None, ctx, .Html, false, [])?
+        assert kr.output == "3/blog/index.html3/blog/p1/index.html3"
     }
 }
 

@@ -256,6 +256,19 @@ priv layer DouzeResolver(
             }
             return .Some(.Array(move out))
         }
+        if props.is_empty() && name.starts_with("nav_") {
+            if scopes.resolve_borrowed(meta, root, fallback) is .Some(sidebar) {
+                return apply_nav_filter(name, sidebar, args, ctx.collection_url_titles)
+            }
+        }
+        if args.is_empty() && (name == "first" || name == "last") {
+            if scopes.resolve_list_len_borrowed(meta, root, props, fallback) is .Some(len) && len > 0 {
+                let idx = if name == "first" { 0u64 } else { len - 1 }
+                if scopes.resolve_list_elem_props_borrowed(meta, root, props, idx, [], fallback) is .Some(n) {
+                    return .Some(node_to_liquid(move n))
+                }
+            }
+        }
         .None
     }
 
@@ -288,6 +301,17 @@ priv layer DouzeResolver(
         match scopes.resolve_list_elem_props_borrowed(meta, root, props, elem_idx, elem_props, fallback) {
             .Some(n) => .Some(node_to_liquid(move n))
             .None => .None
+        }
+    }
+
+    fn lookup_keys(root: str, keys: [str]) -> liquid.KeyLookup {
+        // `resolve_var` adds the shared lists of a `PaginationSet` to this variable
+        if root == "pagination" && !ctx.pagination_sets.is_empty() {
+            return .Unknown
+        }
+        match scopes.resolve_borrowed(meta, root, fallback) {
+            .Some(node) => lookup_node_keys(node, keys, 0)
+            .None => .Unknown
         }
     }
 }

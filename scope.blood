@@ -666,6 +666,96 @@ pub fn ScopeSet.resolve_props_borrowed(sc: ScopeSet, meta: Metadata, root: str, 
     .None
 }
 
+/// Borrow the value of `key` in an object node.
+pub fn Node.obj_get_borrowed(n: Node, key: str) -> Option<view Node> {
+    match n {
+        .Obj(entries) => {
+            for i in 0..entries.len() {
+                if entries[i].key == key {
+                    return .Some(entries[i].value)
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// Borrow the value that `resolve(meta, key, fallback)` returns a copy of.
+/// `.None` means that the key does not exist, or that `resolve` merges it with `settings`.
+pub fn ScopeSet.resolve_borrowed(sc: ScopeSet, meta: Metadata, key: str, fallback: Option<Node>) -> Option<view Node> {
+    if meta.own.obj_get_borrowed(key) is .Some(v) {
+        return .Some(v)
+    }
+    if sc.settings is .Some(sn) && sn.obj_has(key) {
+        return .None
+    }
+    let cur = vpath_dir(meta.directory)
+    while !cur.is_empty() {
+        for i in 0..sc.folders.len() {
+            if sc.folders[i].directory == cur {
+                if sc.folders[i].values.obj_get_borrowed(key) is .Some(v) {
+                    return .Some(v)
+                }
+            }
+        }
+        cur = vpath_parent(cur)
+    }
+    for i in 0..sc.site.len() {
+        if sc.site[i].values.obj_get_borrowed(key) is .Some(v) {
+            return .Some(v)
+        }
+    }
+    if opt_obj_get_borrowed(fallback, key) is .Some(v) {
+        return .Some(v)
+    }
+    opt_obj_get_borrowed(sc.default_scope, key)
+}
+
+priv fn opt_obj_get_borrowed(scope: Option<Node>, key: str) -> Option<view Node> {
+    if scope is .Some(.Obj(entries)) {
+        for i in 0..entries.len() {
+            if entries[i].key == key {
+                return .Some(entries[i].value)
+            }
+        }
+    }
+    .None
+}
+
+/// Walk `keys` from a borrowed `Node` and copy only the value at the end.
+/// The result is the same as when Liquid reads the keys one by one from a copy.
+pub fn lookup_node_keys(node: Node, keys: [str], idx: u64) -> liquid.KeyLookup {
+    if idx >= keys.len() {
+        return .Found(node_to_liquid_borrowed(node))
+    }
+    let key = keys[idx]
+    let is_last = idx + 1 == keys.len()
+    match node {
+        .Obj(entries) => {
+            for e in entries {
+                if e.key == key {
+                    return lookup_node_keys(e.value, keys, idx + 1)
+                }
+            }
+            match key {
+                "size" => if is_last { .Found(.Int(entries.len().to_i64())) } else { .Unknown }
+                "first" | "empty" => .Unknown
+                _ => .Missing(idx)
+            }
+        }
+        .List(items) => {
+            match key {
+                "size" => if is_last { .Found(.Int(items.len().to_i64())) } else { .Unknown }
+                "first" => if items.is_empty() { .Unknown } else { lookup_node_keys(items[0], keys, idx + 1) }
+                "last" => if items.is_empty() { .Unknown } else { lookup_node_keys(items[items.len() - 1], keys, idx + 1) }
+                _ => .Unknown
+            }
+        }
+        _ => .Unknown
+    }
+}
+
 /// Zero-copy borrowed length lookup for `{% for x in collections.all limit: 50 %}` (returns `.Some(len)` iff list).
 pub fn ScopeSet.resolve_list_len_borrowed(
     sc: ScopeSet,

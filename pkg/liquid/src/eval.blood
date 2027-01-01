@@ -2903,6 +2903,113 @@ priv fn handle_undefined_var(name: str, options: TemplateOptions) -> Value needs
     .Undefined
 }
 
+/// Return `true` if only `Resolver` can supply `root`.
+/// Local variables, context data, counters, and global values hide the variable of the host.
+priv fn resolver_owns_root(root: str, st: EvalState, options: TemplateOptions, ctx: TemplateContext) -> bool {
+    if options.case_insensitive_keys || st.has_local_or_data(root, ctx, false) {
+        return false
+    }
+    if st.counters.lookup(root) is .Some(_) {
+        return false
+    }
+    for e in options.global_values {
+        if e.key == root {
+            return false
+        }
+    }
+    true
+}
+
+/// Read `root.a[b].c` from `Resolver`, if possible without a copy of the full `root` value.
+/// Only `Resolver` can supply `root`. Each index is evaluated one time.
+priv fn resolve_steps(root: str, steps: Vec<IndexStep>, mut st: EvalState, options: TemplateOptions, ctx: TemplateContext) -> Value needs { Host } fails { Error } {
+    let idx: Vec<Value> = Vec.with_capacity(steps.len())
+    let failed: Option<Error> = .None
+    for step in steps {
+        match step {
+            .Prop(prop) => idx.push(.Str(prop.clone()))
+            .IntProp(n) => idx.push(.Int(n))
+            .ExprIndex(idx_box) => {
+                match try { eval_expr(idx_box.view(), mut st, options, ctx)? } {
+                    .Ok(v) => idx.push(move v)
+                    .Err(e) => {
+                        failed = .Some(move e)
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    let next: u64 = 0
+    let cur = if try_lookup_steps(root, idx, options, mut next)? is .Some(v) { move v } else { resolve_root_var(root, st, options, ctx)? }
+    for i in next..idx.len() {
+        let missing: Option<str> = .None
+        cur = access_index_val(cur, idx[i], options.case_insensitive_keys, true, mut missing)
+        if cur is .Undefined && missing is .Some(name) {
+            cur = handle_undefined_var(name, options)?
+        }
+    }
+    // An undefined variable before this index is reported first
+    if move failed is .Some(e) {
+        fail e
+    }
+    move cur
+}
+
+/// Apply the steps `idx` to `root` without a copy of the full `root` value.
+/// `next_step` becomes the first step that the caller must still apply.
+/// `.None` means that the caller must read `root` and apply all steps.
+priv fn try_lookup_steps(root: str, idx: [Value], options: TemplateOptions, mut next_step: u64) -> Option<Value> needs { Resolver, Hooks } fails { Error } {
+    let keys: Vec<str> = Vec.with_capacity(idx.len())
+    for i in 0..idx.len() {
+        if !idx[i].is_string() {
+            if Resolver.resolve_var_len(root, keys) is .Some(len) {
+                let item: Option<Value> = match list_index(idx[i], len) {
+                    .Some(n) => Resolver.resolve_var_elem(root, keys, n, [])
+                    .None => .Some(.Nil)
+                }
+                if item is .Some(_) {
+                    next_step = i + 1
+                }
+                return move item
+            }
+            // Only an object changes an index to text
+            if idx[i] is .Array(_) | .Object(_) {
+                return .None
+            }
+        }
+        keys.push(idx[i].to_liquid_str())
+    }
+
+    match Resolver.lookup_keys(root, keys) {
+        .Found(v) => {
+            next_step = idx.len()
+            .Some(move v)
+        }
+        .Missing(k) => {
+            next_step = k + 1
+            .Some(handle_undefined_var(keys[k], options)?)
+        }
+        .Unknown => .None
+    }
+}
+
+/// Position in a list of `len` items for a numeric index. A negative index counts from the end.
+priv fn list_index(idx: Value, len: u64) -> Option<u64> {
+    if !idx.is_number() {
+        return .None
+    }
+    let i = match value_to_num(idx) {
+        .Int(n) => n
+        .Float(f) => f.trunc().to_i64()
+        .BigInt(_) => return .None
+    }
+    let n = len.to_i64()
+    let actual = if i < 0i64 { n + i } else { i }
+    if actual >= 0i64 && actual < n { .Some(actual.to_u64()) } else { .None }
+}
+
 priv fn try_var_filter_on_expr(
     input: Expr,
     first_call: FilterCall,
@@ -2913,7 +3020,13 @@ priv fn try_var_filter_on_expr(
     mut has_saved: bool,
 ) -> Option<Value> from {} needs { Host } fails { Error } {
     if input is .Var { root, static_props, all_static_props, .. } && !root.is_empty() && all_static_props {
-        if !st.has_local_or_data(root, ctx, options.case_insensitive_keys) {
+        // A custom filter of the context has priority over a filter of the host
+        for cf in ctx.custom_filters {
+            if cf.name == first_call.name {
+                return .None
+            }
+        }
+        if resolver_owns_root(root, st, options, ctx) {
             for a in first_call.args {
                 let av = eval_expr(a.value, mut st, options, ctx)?
                 saved_args.push(FilterArgValue { name: a.name.clone(), value: move av })
@@ -2986,6 +3099,8 @@ priv fn eval_expr(expr: Expr, mut st: EvalState, options: TemplateOptions, ctx: 
                         start_step = 1u64
                     }
                 }
+            } else if !st.is_render_isolated && resolver_owns_root(root, st, options, ctx) {
+                return resolve_steps(root, steps, mut st, options, ctx)?
             } else {
                 cur = resolve_root_var(root, st, options, ctx)?
             }
@@ -3276,18 +3391,7 @@ priv fn access_index_val(v: Value, idx: Value, ci: bool, track_missing: bool, mu
         }
         .Array(xs) => {
             if idx.is_number() {
-                let i = match value_to_num(idx) {
-                    .Int(n) => n
-                    .Float(f) => f.trunc().to_i64()
-                    .BigInt(_) => return .Nil
-                }
-                let n = xs.len().to_i64()
-                let actual = if i < 0i64 { n + i } else { i }
-                if actual >= 0i64 && actual < n {
-                    xs[actual.to_u64()].clone()
-                } else {
-                    .Nil
-                }
+                if list_index(idx, xs.len()) is .Some(i) { xs[i].clone() } else { .Nil }
             } else if idx.is_string() {
                 access_prop_val(v, idx.to_liquid_str(), ci, false, mut missing_prop)
             } else {

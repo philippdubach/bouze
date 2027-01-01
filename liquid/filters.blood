@@ -85,25 +85,8 @@ pub fn apply_douze_filter(
         }
 
         // Douze Navigation filters (O(1) pre-indexed URL -> title lookup, zero collections.urls cloning)
-        "nav_active" => {
-            let page_url = farg_str(args, 0, "")
-            .Some(node_to_liquid(nav_active_filter(liquid_to_node(input), page_url, ctx.collection_url_titles)))
-        }
-        "nav_prev_next" => {
-            let page_url = farg_str(args, 0, "")
-            let across = fnamed_bool(args, "across", false)
-            .Some(node_to_liquid(nav_prev_next_filter(liquid_to_node(input), page_url, across, ctx.collection_url_titles)))
-        }
-        "nav_breadcrumbs" => {
-            let page_url = farg_str(args, 0, "")
-            .Some(node_to_liquid(nav_breadcrumbs_filter(liquid_to_node(input), page_url, ctx.collection_url_titles)))
-        }
-        "nav_flatten" => {
-            .Some(node_to_liquid(nav_flatten_filter(liquid_to_node(input), ctx.collection_url_titles)))
-        }
-        "nav_section" => {
-            let page_url = farg_str(args, 0, "")
-            .Some(node_to_liquid(nav_section_filter(liquid_to_node(input), page_url, ctx.collection_url_titles)))
+        "nav_active" | "nav_prev_next" | "nav_breadcrumbs" | "nav_flatten" | "nav_section" => {
+            apply_nav_filter(name, liquid_to_node(input), args, ctx.collection_url_titles)
         }
         "nav_label" => {
             match input {
@@ -285,7 +268,7 @@ priv fn fpos_arg(args: [liquid.FilterArgValue], index: u64) -> Option<liquid.Val
     .None
 }
 
-priv fn farg_str(args: [liquid.FilterArgValue], index: u64, def: str) -> str {
+pub fn farg_str(args: [liquid.FilterArgValue], index: u64, def: str) -> str {
     if fpos_arg(args, index) is .Some(v) {
         if v.is_strict_nil() { def.clone() } else { v.to_liquid_str() }
     } else {
@@ -313,7 +296,7 @@ priv fn fnamed_i64(args: [liquid.FilterArgValue], name: str, def: i64) -> i64 {
     def
 }
 
-priv fn fnamed_bool(args: [liquid.FilterArgValue], name: str, def: bool) -> bool {
+pub fn fnamed_bool(args: [liquid.FilterArgValue], name: str, def: bool) -> bool {
     for a in args {
         if a.name == name {
             return a.value.is_truthy()
