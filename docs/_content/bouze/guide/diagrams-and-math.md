@@ -61,7 +61,7 @@ title: Build time for 16,000 docs pages (seconds, lower is better)
 labels: [Bouze, Douze C#, Hugo]
 series:
   - name: Seconds
-    values: [14.09, 7.12, 24.81]
+    values: [32.21, 15.24, 35.61]
 ```
 
 Rendered live:
@@ -72,7 +72,7 @@ title: Build time for 16,000 docs pages (seconds, lower is better)
 labels: [Bouze, Douze C#, Hugo]
 series:
   - name: Seconds
-    values: [14.09, 7.12, 24.81]
+    values: [32.21, 15.24, 35.61]
 ```
 
 Supported chart YAML keys:

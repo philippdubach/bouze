@@ -1,15 +1,15 @@
-<div class="bench-chart" role="img" aria-label="Bouze vs Douze C# AOT vs Hugo: 4,000 Markdown posts median 0.375s vs 0.447s vs 0.770s; 16,000 highlighted docs pages fastest 14.091s vs 7.122s vs 24.811s; stripped binary size 8.07 MiB vs 87.67 MiB vs 59.68 MiB">
+<div class="bench-chart" role="img" aria-label="Bouze vs Douze C# AOT vs Hugo: 4,000 Markdown posts median 0.571s vs 1.010s vs 1.318s; 16,000 highlighted docs pages fastest 32.215s vs 15.242s vs 35.610s; stripped binary size 7.74 MiB vs 91.72 MiB vs 61.40 MiB">
   <p class="bench-title">4,000 Markdown posts, clean build, median of 3 runs (lower is better)</p>
-  <div class="bench-row" data-generator="bouze"><span class="bench-label">Bouze (Blood)</span><span class="bench-bar" style="--value: 0.487"></span><span class="bench-value">0.375 s</span></div>
-  <div class="bench-row" data-generator="douze"><span class="bench-label">Douze (C# AOT)</span><span class="bench-bar" style="--value: 0.581"></span><span class="bench-value">0.447 s</span></div>
-  <div class="bench-row" data-generator="hugo"><span class="bench-label">Hugo 0.168</span><span class="bench-bar" style="--value: 1"></span><span class="bench-value">0.770 s</span></div>
+  <div class="bench-row" data-generator="bouze"><span class="bench-label">Bouze (Blood)</span><span class="bench-bar" style="--value: 0.433"></span><span class="bench-value">0.571 s</span></div>
+  <div class="bench-row" data-generator="douze"><span class="bench-label">Douze (C# AOT)</span><span class="bench-bar" style="--value: 0.766"></span><span class="bench-value">1.010 s</span></div>
+  <div class="bench-row" data-generator="hugo"><span class="bench-label">Hugo 0.174</span><span class="bench-bar" style="--value: 1"></span><span class="bench-value">1.318 s</span></div>
   <p class="bench-title">16,000 TextMate-highlighted docs pages, clean build, fastest of 3 runs (lower is better)</p>
-  <div class="bench-row" data-generator="bouze"><span class="bench-label">Bouze (Blood)</span><span class="bench-bar" style="--value: 0.568"></span><span class="bench-value">14.091 s</span></div>
-  <div class="bench-row" data-generator="douze"><span class="bench-label">Douze (C# AOT)</span><span class="bench-bar" style="--value: 0.287"></span><span class="bench-value">7.122 s</span></div>
-  <div class="bench-row" data-generator="hugo"><span class="bench-label">Hugo 0.168</span><span class="bench-bar" style="--value: 1"></span><span class="bench-value">24.811 s</span></div>
+  <div class="bench-row" data-generator="bouze"><span class="bench-label">Bouze (Blood)</span><span class="bench-bar" style="--value: 0.905"></span><span class="bench-value">32.215 s</span></div>
+  <div class="bench-row" data-generator="douze"><span class="bench-label">Douze (C# AOT)</span><span class="bench-bar" style="--value: 0.428"></span><span class="bench-value">15.242 s</span></div>
+  <div class="bench-row" data-generator="hugo"><span class="bench-label">Hugo 0.174</span><span class="bench-bar" style="--value: 1"></span><span class="bench-value">35.610 s</span></div>
   <p class="bench-title">Binary size, stripped Linux x86-64 release executable (smaller is better)</p>
-  <div class="bench-row" data-generator="bouze"><span class="bench-label">Bouze (Blood)</span><span class="bench-bar" style="--value: 0.092"></span><span class="bench-value">8.07 MiB</span></div>
-  <div class="bench-row" data-generator="hugo"><span class="bench-label">Hugo 0.168</span><span class="bench-bar" style="--value: 0.681"></span><span class="bench-value">59.68 MiB</span></div>
-  <div class="bench-row" data-generator="douze"><span class="bench-label">Douze (C# AOT)</span><span class="bench-bar" style="--value: 1"></span><span class="bench-value">87.67 MiB</span></div>
-  <p class="bench-note">Linux x86-64, 4 vCPUs (Intel Xeon Platinum 8581C), 15 GiB RAM, clean builds (--no-cache). Both Bouze and Douze v0.7.0 run full TextMate grammars; Hugo uses Chroma.</p>
+  <div class="bench-row" data-generator="bouze"><span class="bench-label">Bouze (Blood)</span><span class="bench-bar" style="--value: 0.084"></span><span class="bench-value">7.74 MiB</span></div>
+  <div class="bench-row" data-generator="hugo"><span class="bench-label">Hugo 0.174</span><span class="bench-bar" style="--value: 0.669"></span><span class="bench-value">61.40 MiB</span></div>
+  <div class="bench-row" data-generator="douze"><span class="bench-label">Douze (C# AOT)</span><span class="bench-bar" style="--value: 1"></span><span class="bench-value">91.72 MiB</span></div>
+  <p class="bench-note">Linux x86-64, 4 vCPUs (Intel Xeon @ 2.30 GHz), 15 GiB RAM, clean builds (--no-cache). Both Bouze (Blood 0.0.30) and Douze v0.8.0 run full TextMate grammars; Hugo uses Chroma.</p>
 </div>
