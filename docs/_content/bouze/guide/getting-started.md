@@ -3,7 +3,7 @@ title: Getting started
 description: Install Bouze from prebuilt native binaries on Linux, macOS, or Windows, verify it runs, and build your first site.
 ---
 
-Bouze ships as a single **8.1 MiB** native executable (including bundled TextMate grammars and themes) with zero runtime dependencies (no Blood compiler, no .NET, no Node.js, and no ICU library required).
+Bouze ships as a single **7.7 MiB** native executable (including bundled TextMate grammars and themes) with zero runtime dependencies (no Blood compiler, no .NET, no Node.js, and no ICU library required).
 
 Prebuilt binaries are published on [GitHub Releases](https://github.com/sebastienros/bouze/releases) for:
 
@@ -123,13 +123,13 @@ Run `bouze -s my-site --print-workflow` to print the exact YAML workflow Bouze i
 
 ## Build from source
 
-If you are contributing to Bouze or want to build from `main`, install Blood `0.0.24` (and `clang` on Linux) and run the repository build script:
+If you are contributing to Bouze or want to build from `main`, install Blood `0.0.30` (and `clang` on Linux) and run the repository build script:
 
 ```sh
 git clone https://github.com/sebastienros/bouze.git
 cd bouze
 
-# Install pinned Blood 0.0.24 with SHA-256 verification
+# Install pinned Blood 0.0.30 with SHA-256 verification
 ./scripts/setup-blood.sh
 export PATH="$HOME/.blood/bin:$PATH"
 

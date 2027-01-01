@@ -424,16 +424,16 @@ blood bench pkg/liquid --samples 5
 blood test pkg/liquid/src/bench_tests.blood --release --show-output
 ```
 
-### Measured performance (`blood 0.0.24`, `-O3`, Linux x86_64)
+### Measured performance (`blood 0.0.30`, `-O3`, Linux x86_64, `Intel Xeon @ 2.30 GHz`)
 
 | Benchmark | Workload | Median | Throughput | Heap / iter (`--release`) |
 | --- | --- | ---: | ---: | --- |
-| `bench_parse_products` | Parse 288 B product loop template | `1.6–1.9 µs` | `~150–170 MB/s` | — |
-| `bench_fluid_parse_blogpost` | Parse Fluid's `blogpost.liquid` (1,583 B, `ParseBig`) | `5.8–6.0 µs` | `265 MB/s` | — |
-| `bench_fluid_product_100` | Fluid's `product.liquid` (100 items, 445-char Lorem, `truncate: 15`, fresh `TemplateContext`, 9,007 B out) | `14.1–18.3 µs` | `493–638 MB/s` | `~3 allocs`, `~17.2 KB` |
-| `bench_render_products_50` | 50 products with `if`, `truncate: 40`, default buffer (7,132 B out) | `11.8–12.5 µs` | `570 MB/s` | `~8 allocs`, `~25.0 KB` |
-| `bench_render_partial_loop_50` | `{% render 'item' for products %}` (50 items, pre-parsed partial, 1,298 B out) | `4.5–5.4 µs` | `239 MB/s` | `~4 allocs`, `~5.3 KB` |
-| `bench_render_nested_loop_50` | `{% for t in page.tags %}{{ t \| downcase }}{% endfor %}` (50 nested tags) | `3.9 µs` | `192 MB/s` | — |
-| `bench_render_blog_with_partial` | Full blog layout + pre-parsed `header.liquid` + `escape` + `date` + `tags` (341 B out) | `1.2–1.5 µs` | `226 MB/s` | `~17 allocs`, `~2.6 KB` |
-| `bench_render_range_1000` | Lazy `{% for i in (1..1000) %}{{ i }},{% endfor %}` (3,893 B out) | `30.1–38.7 µs` | `101 MB/s` | `~4 allocs`, `~5.3 KB` |
-| `bench_render_plain_text_2kb` | 2 KB plain HTML template fast path | `36–47 ns` | `45.3 GB/s` | `~1 alloc` |
+| `bench_parse_products` | Parse 288 B product loop template | `3.9 µs` | `73.7 MB/s` | — |
+| `bench_fluid_parse_blogpost` | Parse Fluid's `blogpost.liquid` (1,583 B, `ParseBig`) | `14.0 µs` | `113.0 MB/s` | — |
+| `bench_fluid_product_100` | Fluid's `product.liquid` (100 items, 445-char Lorem, `truncate: 15`, fresh `TemplateContext`, 9,007 B out) | `45.4 µs` | `198.4 MB/s` | `~3 allocs`, `~17.3 KB` |
+| `bench_render_products_50` | 50 products with `if`, `truncate: 40`, default buffer (7,132 B out) | `33.3 µs` | `214.4 MB/s` | `~8 allocs`, `~25.2 KB` |
+| `bench_render_partial_loop_50` | `{% render 'item' for products %}` (50 items, pre-parsed partial, 1,298 B out) | `13.6 µs` | `95.1 MB/s` | `~4 allocs`, `~5.5 KB` |
+| `bench_render_nested_loop_50` | `{% for t in page.tags %}{{ t \| downcase }}{% endfor %}` (50 nested tags) | `11.2 µs` | `66.8 MB/s` | — |
+| `bench_render_blog_with_partial` | Full blog layout + pre-parsed `header.liquid` + `escape` + `date` + `tags` (341 B out) | `3.2 µs` | `106.0 MB/s` | `~17 allocs`, `~2.7 KB` |
+| `bench_render_range_1000` | Lazy `{% for i in (1..1000) %}{{ i }},{% endfor %}` (3,893 B out) | `96.3 µs` | `40.4 MB/s` | `~4 allocs`, `~5.4 KB` |
+| `bench_render_plain_text_2kb` | 2 KB plain HTML template fast path | `116.7 ns` | `18.1 GB/s` | `~1 alloc` |

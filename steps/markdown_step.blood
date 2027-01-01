@@ -90,8 +90,8 @@ pub fn render_markdown_basic(src: str) -> str {
         heading_ids: false,
     }
     let r = md.Renderer.html(opts)
-    let out = md.Out.new(src.len() + 64)
+    let out: Vec<u8> = Vec.with_capacity(src.len() + 64)
     r.feed(std.bytes.of_str(src), mut out)
     r.finish_into(mut out)
-    out.finish()
+    out.into_str_lossy()
 }

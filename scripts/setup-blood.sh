@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BLOOD_VERSION="${BLOOD_VERSION:-0.0.24}"
+BLOOD_VERSION="${BLOOD_VERSION:-0.0.30}"
 
 detect_arch() {
   local platform
@@ -20,15 +20,15 @@ detect_arch() {
 
 expected_sha256() {
   local arch="$1"
-  if [ "$BLOOD_VERSION" != "0.0.24" ]; then
+  if [ "$BLOOD_VERSION" != "0.0.30" ]; then
     echo ""
     return
   fi
   case "$arch" in
-    linux-x86_64)   echo "e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94" ;;
-    linux-arm64)    echo "668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9" ;;
-    macos-arm64)    echo "092cfc0b1a1b47b59e237d0ccf419a0c39ccc57e2f88b348fea947490574fac7" ;;
-    windows-x86_64) echo "4ccd1918b849cb54553112a2b00e8241a4e9b2b5f195dd6adef20937a86e1ab2" ;;
+    linux-x86_64)   echo "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab" ;;
+    linux-arm64)    echo "db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387" ;;
+    macos-arm64)    echo "302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed" ;;
+    windows-x86_64) echo "cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec" ;;
     *) echo "" ;;
   esac
 }

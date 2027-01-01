@@ -678,7 +678,9 @@ priv fn index_collected_lists(
                 }
                 if ce.value is .List(items) && !items.is_empty() {
                     let sig = collection_sig(items)
-                    if !index_ids.contains(sig) {
+                    let cid = if index_ids.lookup(sig) is .Some(existing) {
+                        existing
+                    } else {
                         let m: Map<str, u64> = Map.new()
                         for i in 0..items.len() {
                             let u = collection_item_url(items[i])
@@ -686,10 +688,12 @@ priv fn index_collected_lists(
                                 m.insert(move u, i)
                             }
                         }
-                        let cid = indices.len()
+                        let next_cid = indices.len()
                         indices.push(move m)
-                        index_ids.insert(move sig, cid)
+                        index_ids.insert(sig.clone(), next_cid)
+                        next_cid
                     }
+                    index_ids.insert("tag:${ce.key}\x01$sig", cid)
                 }
             }
         }
