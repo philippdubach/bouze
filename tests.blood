@@ -758,6 +758,48 @@ test "unimplemented built-in and run steps fail explicitly instead of silent pas
     }
 }
 
+test "a build with a disabled step writes the same page as a build without the step" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-disabled")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/_content")?
+        std.sys.write_text("$root/_content/index.md", "---\ntitle: Hi\n---\n## Hello\n")?
+
+        let off = "steps:\n  pages: { inputs: '_content/**', uses: frontmatter }\n  markdown: { needs: pages, uses: markdown }\n  headings: { needs: markdown, uses: headings, enabled: false }\n  write: { needs: headings, uses: write }\n"
+        let without = "steps:\n  pages: { inputs: '_content/**', uses: frontmatter }\n  markdown: { needs: pages, uses: markdown }\n  write: { needs: markdown, uses: write }\n"
+        let pages: Vec<str> = []
+        for yml in [off, without] {
+            std.sys.write_text("$root/bouze.yml", yml)?
+            let opts = BuildOptions.default()
+            opts.source_dir = root.clone()
+            opts.output_dir = "$root/out${pages.len()}"
+            opts.quiet = true
+            let sum = run_build(opts)?
+            assert sum.steps_run == 3
+            assert sum.files_written == 1
+            pages.push(std.sys.Fs.read_text("${sum.output_dir}/_content/index.html")?)
+        }
+        assert pages[0].contains("Hello</h2>")
+        assert pages[0] == pages[1]
+    }
+}
+
+test "a build without a write step gives a warning" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-no-write")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        std.sys.write_text("$root/bouze.yml", "steps:\n  pages: { inputs: '**/*.md', uses: frontmatter }\n  write: { needs: pages, uses: write, enabled: false }\n")?
+        provide { std.sys.Stdio.Capture } {
+            let opts = BuildOptions.default()
+            opts.source_dir = root.clone()
+            let _ = run_build(opts)?
+            assert std.sys.Stdio.Capture.stderr_text()? == "warn: no 'write' step: nothing will be written to the output folder\n"
+        }
+    }
+}
+
 test "headings scanner skips raw elements, ignores data-id, handles > in attrs, and slugs Unicode" {
     provide { std.tasks.PoolTasks } {
         let html = "<script><h2>Not A Heading</h2></script><style><h2>Also Ignored</h2></style><svg><text><h2>SVG</h2></text></svg><template><h2>Tpl</h2></template><pre><h2>Pre</h2></pre><h2 data-id=\"wrong\" title=\"a > b\">Über — Café!🚀</h2><h3 id=\"custom-id\">Custom</h3>"

@@ -234,11 +234,52 @@ pub fn load_workflow_yaml(text: str, source_file: str) -> LoadedWorkflow fails {
     let wf = if steps.is_empty() {
         default_workflow(site)
     } else {
-        WorkflowDefinition { steps: move steps, source_file: source_file.clone() }
+        WorkflowDefinition { steps: without_disabled_steps(move steps), source_file: source_file.clone() }
     }
     // Validate DAG
     let _ = topo_sort_steps(wf)?
     LoadedWorkflow { site, markdown: md_opts, workflow: wf }
+}
+
+/// Remove the steps that have `enabled: false`. A step that needs a removed step gets the `needs` of that step (matching Douze).
+priv fn without_disabled_steps(move steps: Vec<StepDefinition>) -> Vec<StepDefinition> {
+    let disabled: Map<str, Vec<str>> = Map.new()
+    for s in steps {
+        if !s.enabled {
+            disabled.insert(s.name.clone(), s.needs.clone())
+        }
+    }
+    if disabled.is_empty() {
+        return steps
+    }
+    let out: Vec<StepDefinition> = []
+    for s in move steps {
+        if s.enabled {
+            let needs: Vec<str> = []
+            let visited: Set<str> = Set.new()
+            for name in s.needs {
+                push_enabled_needs(name, disabled, mut visited, mut needs)
+            }
+            s.needs = move needs
+            out.push(move s)
+        }
+    }
+    out
+}
+
+/// Add `name` to `needs`. If that step is disabled, add its own `needs` instead. `visited` stops disabled steps that need each other.
+priv fn push_enabled_needs(name: str, disabled: Map<str, Vec<str>>, mut visited: Set<str>, mut needs: Vec<str>) {
+    if visited.contains(name) {
+        return
+    }
+    visited.insert(name.clone())
+    if disabled.get_view(name) is .Some(upstream) {
+        for n in upstream {
+            push_enabled_needs(n.clone(), disabled, mut visited, mut needs)
+        }
+    } else {
+        needs.push(name.clone())
+    }
 }
 
 priv fn is_workflow_steps_excerpt(root: Node) -> bool {
@@ -613,6 +654,9 @@ pub fn topo_sort_steps(wf: WorkflowDefinition) -> Vec<u64> fails { BouzeError } 
     }
 
     for i in 0..n {
+        if wf.steps[i].needs.is_empty() && wf.steps[i].inputs.is_empty() {
+            fail err("step '${wf.steps[i].name}' has no 'needs' and no 'inputs', so nothing enters it")
+        }
         for dep_name in wf.steps[i].needs {
             let .Some(dep_idx) = name_to_idx.lookup(dep_name) else {
                 fail err("step '${wf.steps[i].name}' needs unknown step '$dep_name'")
@@ -715,4 +759,27 @@ test "load docs bouze.yml workflow" {
     assert loaded.workflow.steps.len() == 2
     let order = topo_sort_steps(loaded.workflow)?
     assert order == [0u64, 1u64]
+}
+
+test "a step that needs a disabled step gets the needs of that step" {
+    let yml = "steps:\n  data: { inputs: 'data/**', uses: data }\n  pages: { inputs: '**/*.md', uses: frontmatter }\n  highlight: { needs: pages, uses: highlight }\n  links: { needs: highlight, uses: links, enabled: false }\n  check: { needs: links, uses: check-links, enabled: false }\n  write: { needs: [check, highlight, data], uses: write }\n"
+    let wf = load_workflow_yaml(yml, "bouze.yml")?.workflow
+    assert workflow_to_yaml(wf) == "steps:\n  data: { inputs: \"data/**\", uses: data }\n  pages: { inputs: \"**/*.md\", uses: frontmatter }\n  highlight: { needs: \"pages\", uses: highlight }\n  write: { needs: [\"highlight\", \"data\"], uses: write }\n"
+}
+
+test "a workflow can have only disabled steps, or disabled steps that need each other" {
+    let off = load_workflow_yaml("steps:\n  write: { inputs: '**', uses: write, enabled: false }\n", "bouze.yml")?
+    assert off.workflow.steps.is_empty()
+
+    let ring = "steps:\n  a: { needs: b, uses: links, enabled: false }\n  b: { needs: a, uses: links, enabled: false }\n  write: { inputs: '**', needs: a, uses: write }\n"
+    let wf = load_workflow_yaml(ring, "bouze.yml")?.workflow
+    assert workflow_to_yaml(wf) == "steps:\n  write: { inputs: \"**\", uses: write }\n"
+}
+
+test "a step without needs and inputs is an error" {
+    let plain = try { load_workflow_yaml("steps:\n  write: { uses: write }\n", "bouze.yml")? }
+    let off = try { load_workflow_yaml("steps:\n  pages: { inputs: '**', uses: frontmatter, enabled: false }\n  write: { needs: pages, uses: write }\n", "bouze.yml")? }
+    for r in [plain, off] {
+        assert r is .Err(e) && e.msg == "step 'write' has no 'needs' and no 'inputs', so nothing enters it"
+    }
 }

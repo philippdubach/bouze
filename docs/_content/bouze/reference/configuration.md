@@ -162,7 +162,7 @@ Step names must start with a lowercase ASCII letter (`a`–`z`), contain only lo
 | `needs` | string or list of strings | none | Upstream step names whose output files and published scopes enter this step. Earlier entries take higher precedence when merging scopes. |
 | `match` | string or list of strings | step default | Glob patterns selecting which incoming virtual files the step transforms. Unmatched files pass through unchanged. |
 | `with` | mapping | `{}` | Step-specific options documented on each step's reference page. |
-| `enabled` | boolean | `true` | Set to `false` to skip the step without deleting its definition. |
+| `enabled` | boolean | `true` | Set to `false` to remove the step from the build. A step that needs a removed step gets the `needs` of that step. |
 
 `match` is evaluated against each file's **current virtual path**. After [permalink](steps/permalink.md) runs, `/_content/guide/intro.md` becomes `/guide/intro/index.md`; after [markdown](steps/markdown.md) runs, it becomes `/guide/intro/index.html`.
 
