@@ -21,9 +21,9 @@
   ],
   "blood": {
     "testedVersions": [
-      "0.0.24"
+      "0.0.30"
     ],
-    "notes": "Tested with Blood 0.0.24. Blood is pre-alpha with no backward-compatibility guarantee before 1.0."
+    "notes": "Tested with Blood 0.0.30. Blood is pre-alpha with no backward-compatibility guarantee before 1.0."
   },
   "platforms": [
     "linux",

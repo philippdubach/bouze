@@ -18,7 +18,7 @@ It compiles to a single **8.1 MiB** stripped native executable (including bundle
 
 Every page you are reading is built by Bouze itself from the `docs/` directory of the [bouze repository](https://github.com/sebastienros/bouze/tree/main/docs) using [docs/bouze.yml](https://github.com/sebastienros/bouze/blob/main/docs/bouze.yml).
 
-On every push to `main`, GitHub Actions installs Blood `0.0.24`, runs `blood check` and `blood test`, builds the `bouze` binary, builds `docs/` (including `check-markdown`, `check-code`, and `check-links`), and deploys the result to GitHub Pages.
+On every push to `main`, GitHub Actions installs Blood `0.0.30`, runs `blood check` and `blood test`, builds the `bouze` binary, builds `docs/` (including `check-markdown`, `check-code`, and `check-links`), and deploys the result to GitHub Pages.
 
 ## Where to go next
 

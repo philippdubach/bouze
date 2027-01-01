@@ -373,7 +373,7 @@ priv fn check_html_code_fences(
                     err_msg = "invalid liquid fence"
                 }
             } else if lang == "yaml" || lang == "yml" {
-                let yres: Option<yaml.Doc> = try { yaml.parse_all(raw_code)? }
+                let yres: Option<yaml.Doc> = try { yaml.Doc.parse(raw_code, yaml.Options { documents: .Stream })? }
                 if yres is .None {
                     err_msg = "invalid yaml fence"
                 } else if meta.contains("bouze.yml") || meta.contains("douze.yml") {

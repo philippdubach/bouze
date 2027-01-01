@@ -57,10 +57,10 @@ bouze --print-workflow -s path/to/site
 
 ## Build from Source
 
-Requires Blood `0.0.24` (and `clang` on Linux):
+Requires Blood `0.0.30` (and `clang` on Linux):
 
 ```sh
-# Install pinned Blood 0.0.24
+# Install pinned Blood 0.0.30
 ./scripts/setup-blood.sh
 export PATH="$HOME/.blood/bin:$PATH"
 

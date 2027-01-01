@@ -123,13 +123,13 @@ Run `bouze -s my-site --print-workflow` to print the exact YAML workflow Bouze i
 
 ## Build from source
 
-If you are contributing to Bouze or want to build from `main`, install Blood `0.0.24` (and `clang` on Linux) and run the repository build script:
+If you are contributing to Bouze or want to build from `main`, install Blood `0.0.30` (and `clang` on Linux) and run the repository build script:
 
 ```sh
 git clone https://github.com/sebastienros/bouze.git
 cd bouze
 
-# Install pinned Blood 0.0.24 with SHA-256 verification
+# Install pinned Blood 0.0.30 with SHA-256 verification
 ./scripts/setup-blood.sh
 export PATH="$HOME/.blood/bin:$PATH"
 
