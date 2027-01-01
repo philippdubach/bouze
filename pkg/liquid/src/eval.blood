@@ -2920,57 +2920,71 @@ priv fn resolver_owns_root(root: str, st: EvalState, options: TemplateOptions, c
     true
 }
 
-/// Resolve `root.a[b].c` through `Resolver` without a copy of the full `root` value.
-/// `next_step` becomes the first step that the caller must still apply.
-/// `.None` means that the caller must read `root` and apply all steps.
-priv fn try_resolve_steps(
-    root: str,
-    steps: Vec<IndexStep>,
-    mut st: EvalState,
-    options: TemplateOptions,
-    ctx: TemplateContext,
-    mut next_step: u64,
-) -> Option<Value> from {} needs { Host } fails { Error } {
-    if st.is_render_isolated || !resolver_owns_root(root, st, options, ctx) {
-        return .None
-    }
-
-    let keys: Vec<str> = Vec.with_capacity(steps.len())
-    for si in 0..steps.len() {
-        let idx: Value = .Nil
-        match steps[si] {
-            .Prop(prop) => {
-                keys.push(prop.clone())
-                continue
-            }
-            .IntProp(n) => {
-                idx = .Int(n)
-            }
+/// Read `root.a[b].c` from `Resolver`, if possible without a copy of the full `root` value.
+/// Only `Resolver` can supply `root`. Each index is evaluated one time.
+priv fn resolve_steps(root: str, steps: Vec<IndexStep>, mut st: EvalState, options: TemplateOptions, ctx: TemplateContext) -> Value needs { Host } fails { Error } {
+    let idx: Vec<Value> = Vec.with_capacity(steps.len())
+    let failed: Option<Error> = .None
+    for step in steps {
+        match step {
+            .Prop(prop) => idx.push(.Str(prop.clone()))
+            .IntProp(n) => idx.push(.Int(n))
             .ExprIndex(idx_box) => {
-                // If the index fails, the caller reads `root` first and then reports the error
-                let iv: Option<Value> = try { eval_expr(idx_box.view(), mut st, options, ctx)? }
-                let .Some(found) = move iv else { return .None }
-                idx = move found
+                match try { eval_expr(idx_box.view(), mut st, options, ctx)? } {
+                    .Ok(v) => idx.push(move v)
+                    .Err(e) => {
+                        failed = .Some(move e)
+                        break
+                    }
+                }
             }
         }
-        if !idx.is_string() {
+    }
+
+    let next: u64 = 0
+    let cur = if try_lookup_steps(root, idx, options, mut next)? is .Some(v) { move v } else { resolve_root_var(root, st, options, ctx)? }
+    for i in next..idx.len() {
+        let missing: Option<str> = .None
+        cur = access_index_val(cur, idx[i], options.case_insensitive_keys, true, mut missing)
+        if cur is .Undefined && missing is .Some(name) {
+            cur = handle_undefined_var(name, options)?
+        }
+    }
+    // An undefined variable before this index is reported first
+    if move failed is .Some(e) {
+        fail e
+    }
+    move cur
+}
+
+/// Apply the steps `idx` to `root` without a copy of the full `root` value.
+/// `next_step` becomes the first step that the caller must still apply.
+/// `.None` means that the caller must read `root` and apply all steps.
+priv fn try_lookup_steps(root: str, idx: [Value], options: TemplateOptions, mut next_step: u64) -> Option<Value> needs { Resolver, Hooks } fails { Error } {
+    let keys: Vec<str> = Vec.with_capacity(idx.len())
+    for i in 0..idx.len() {
+        if !idx[i].is_string() {
             if Resolver.resolve_var_len(root, keys) is .Some(len) {
-                let item: Option<Value> = match list_index(idx, len) {
-                    .Some(i) => Resolver.resolve_var_elem(root, keys, i, [])
+                let item: Option<Value> = match list_index(idx[i], len) {
+                    .Some(n) => Resolver.resolve_var_elem(root, keys, n, [])
                     .None => .Some(.Nil)
                 }
                 if item is .Some(_) {
-                    next_step = si + 1
+                    next_step = i + 1
                 }
                 return move item
             }
+            // Only an object changes an index to text
+            if idx[i] is .Array(_) | .Object(_) {
+                return .None
+            }
         }
-        keys.push(value_into_liquid_str(move idx))
+        keys.push(idx[i].to_liquid_str())
     }
 
     match Resolver.lookup_keys(root, keys) {
         .Found(v) => {
-            next_step = steps.len()
+            next_step = idx.len()
             .Some(move v)
         }
         .Missing(k) => {
@@ -3085,8 +3099,8 @@ priv fn eval_expr(expr: Expr, mut st: EvalState, options: TemplateOptions, ctx: 
                         start_step = 1u64
                     }
                 }
-            } else if try_resolve_steps(root, steps, mut st, options, ctx, mut start_step)? is .Some(v) {
-                cur = move v
+            } else if !st.is_render_isolated && resolver_owns_root(root, st, options, ctx) {
+                return resolve_steps(root, steps, mut st, options, ctx)?
             } else {
                 cur = resolve_root_var(root, st, options, ctx)?
             }

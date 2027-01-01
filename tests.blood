@@ -211,7 +211,7 @@ test "sidebar nav_active marks only first occurrence of duplicate link" {
 }
 
 test "a lookup with a variable key gives the same result as a lookup in a copy" {
-    let table = parse_yaml("ann: { url: /ann/, tags: [x, y] }\n'3': three\nbob: null\nrows: [{ id: a }, [1, 2], text]\nword: héllo\n")?
+    let table = parse_yaml("ann: { url: /ann/, tags: [x, y] }\n'3': three\nbob: null\nrows: [{ id: a }, [1, 2], text]\nword: héllo\nodd: { é: é }\n")?
     let site_vals = Node.empty_obj()
     site_vals.obj_set("table", move table)
     let scopes = ScopeSet.empty()
@@ -225,6 +225,7 @@ test "a lookup with a variable key gives the same result as a lookup in a copy" 
         "[gone]", "[gone].url", "[ann].gone", "[none]", "[3]", "['3']", "['bob']", "['bob'].url", "[size]",
         "[rows][0].id", "[rows][n][n]", "[rows][n].size", "[rows][-1]", "[rows][9]", "[rows][9].id", "[rows][none]", "[rows][gone]",
         "[word]", "[word].size", "[word][0]", "['first']", "['empty']",
+        "[table.ann]", "[table.ann].url", ".rows[table.odd]", ".word[table.odd]", "[word][table.odd]", "['3'][table.rows].url",
     ]
     for p in paths {
         let direct = render_liquid("$keys{{ table$p | json }}", scopes, meta, .None, ctx, .Html, false, [])?
@@ -277,6 +278,10 @@ test "sidebar filters handle nested groups, bare URLs, duplicates, and shadowed 
 
     let local = render_liquid("{% assign sidebar = 'x' %}{{ sidebar | nav_section: '/a/' | json }}", scopes, meta, .None, ctx, .None, false, [])?
     assert local.output == "null"
+
+    // A JSON object can contain a key two times. Only the first `items` counts.
+    let twice = nav_active_filter(parse_json("[{\"items\":[\"/a/\"],\"items\":[\"/b/\"]}]")?, "/b/", ctx.collection_url_titles)
+    assert twice.to_json() == "[{\"items\":[$a],\"items\":[\"/b/\"]}]"
 
     // A counter also hides the sidebar
     let counter = render_liquid("{% increment sidebar %}{{ sidebar | nav_section: '/a/' | json }}", scopes, meta, .None, ctx, .None, false, [])?

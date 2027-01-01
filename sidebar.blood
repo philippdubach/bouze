@@ -101,9 +101,13 @@ priv fn nav_active_item(node: Node, target: str, url_titles: Map<str, str>, mut 
         }
         .Obj(entries) => {
             let found_before = found_active
+            let has_items = false
             let out: Vec<liquid.Entry> = Vec.with_capacity(entries.len() + 1)
             for e in entries {
-                if e.key == "items" && e.value is .List(children) {
+                // A JSON object can contain a key two times. Only the first `items` counts.
+                let first_items = e.key == "items" && !has_items
+                has_items = has_items || first_items
+                if first_items && e.value is .List(children) {
                     let new_children: Vec<liquid.Value> = Vec.with_capacity(children.len())
                     for ch in children {
                         new_children.push(nav_active_item(ch, target, url_titles, mut found_active))
