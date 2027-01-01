@@ -927,8 +927,8 @@ test "check-markdown handles comments/indented code and check-code validates xml
         let f_liq_bad = VirtualFile.from_text("/l2.html", "", "<pre><code class=\"language-liquid\">{% if x %}oops</code></pre>", Metadata.new("/"), .None)
         assert (try { check_code_validate_files(def_cc.clone(), [move f_liq_bad])? }) is .Err(_)
 
-        // Workflow snippet validation: bare steps excerpt passes, unknown top-level key fails
-        let f_wf_ok = VirtualFile.from_text("/w1.html", "", "<pre><code class=\"language-yaml\" data-meta='title=\"bouze.yml\"'>headings:\n  needs: markdown\n  uses: headings\n</code></pre>", Metadata.new("/"), .None)
+        // Workflow snippet validation: bare steps excerpt passes (a disabled step can have an unknown `uses`), unknown top-level key fails
+        let f_wf_ok = VirtualFile.from_text("/w1.html", "", "<pre><code class=\"language-yaml\" data-meta='title=\"bouze.yml\"'>headings:\n  needs: markdown\n  uses: headings\nold:\n  needs: headings\n  uses: old-step\n  enabled: false\n</code></pre>", Metadata.new("/"), .None)
         let _ = check_code_validate_files(def_cc.clone(), [move f_wf_ok])?
         let f_wf_bad = VirtualFile.from_text("/w2.html", "", "<pre><code class=\"language-yaml\" data-meta='title=\"bouze.yml\"'>bogus_key: 123\n</code></pre>", Metadata.new("/"), .None)
         assert (try { check_code_validate_files(def_cc, [move f_wf_bad])? }) is .Err(_)
