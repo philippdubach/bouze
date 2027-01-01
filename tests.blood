@@ -790,12 +790,16 @@ test "a build without a write step gives a warning" {
         let tmp = std.r#test.TempDir.with_prefix("bouze-no-write")?
         defer { let _ = try { tmp.close()? } }
         let root = tmp.path()
-        std.sys.write_text("$root/bouze.yml", "steps:\n  pages: { inputs: '**/*.md', uses: frontmatter }\n  write: { needs: pages, uses: write, enabled: false }\n")?
-        provide { std.sys.Stdio.Capture } {
-            let opts = BuildOptions.default()
-            opts.source_dir = root.clone()
-            let _ = run_build(opts)?
-            assert std.sys.Stdio.Capture.stderr_text()? == "warn: no 'write' step: nothing will be written to the output folder\n"
+        let warning = "warn: no 'write' step: nothing will be written to the output folder\n"
+        for (enabled, quiet, expected) in [(false, false, warning), (false, true, ""), (true, false, "")] {
+            std.sys.write_text("$root/bouze.yml", "steps:\n  pages: { inputs: '**/*.md', uses: frontmatter }\n  write: { needs: pages, uses: write, enabled: $enabled }\n")?
+            provide { std.sys.Stdio.Capture } {
+                let opts = BuildOptions.default()
+                opts.source_dir = root.clone()
+                opts.quiet = quiet
+                let _ = run_build(opts)?
+                assert std.sys.Stdio.Capture.stderr_text()? == expected
+            }
         }
     }
 }

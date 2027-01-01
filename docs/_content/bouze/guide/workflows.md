@@ -88,7 +88,7 @@ Every entry under `steps:` supports:
 | `with` | mapping | Step-specific configuration options. |
 | `enabled` | boolean | Set to `false` to remove the step from the build. A step that needs a removed step gets the `needs` of that step. |
 
-Step names must match `[a-z][a-z0-9-]*` (up to 64 characters). Bouze topologically sorts all steps and fails early if a cycle or unknown dependency is detected, or if a step has no `needs` and no `inputs`.
+Step names must match `[a-z][a-z0-9-]*` (up to 64 characters). Bouze removes the disabled steps, topologically sorts the other steps, and fails early if it finds a cycle, an unknown dependency, or a step without `needs` and `inputs`.
 
 ## Branches and merging
 

@@ -6,7 +6,7 @@ liquid: false
 
 `bouze.yml` at the root of the source directory (falling back to `douze.yml` if `bouze.yml` is absent, or the path passed to `-w` / `--workflow`) configures a Bouze build. It is a YAML mapping with optional top-level keys `site`, `markdown`, `steps`, and `vars`.
 
-A site without `bouze.yml`, an empty file, or a file without `steps:` builds with the [default workflow](#default-workflow).
+A site without `bouze.yml`, an empty file, or a file without `steps:` builds with the [default workflow](#default-workflow). With `steps: {}`, the build has no steps and writes no files.
 
 ```yaml title="bouze.yml"
 site:
@@ -250,4 +250,7 @@ Bouze validates the workflow before reading site files and exits with code `1` o
 | `unknown field '<field>' in step '<name>'` | Unrecognized field inside a step mapping. |
 | `step '<name>' needs unknown step '<dep>'` | A `needs` entry references a step name that is not defined. |
 | `step '<name>' cannot depend on itself` | Self-dependency in `needs`. |
+| `step '<name>' has no 'needs' and no 'inputs', so nothing enters it` | The step gets no files. A disabled step in its `needs` can be the cause. |
 | `workflow contains a dependency cycle` | Cyclic `needs` edges among steps. |
+
+If no step uses `write`, Bouze prints a warning: `no 'write' step: nothing will be written to the output folder`.
