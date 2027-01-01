@@ -782,21 +782,20 @@ test "a workflow can have no steps" {
     }
 }
 
-test "a disabled step can have an unknown name or a cycle" {
-    let yml = "steps:\n  a: { needs: b, uses: links, enabled: false }\n  b: { needs: a, uses: links, enabled: false }\n  c: { needs: x, uses: y, enabled: false }\n  write: { inputs: '**', needs: a, uses: write }\n"
+test "a disabled step can have errors in its needs and uses" {
+    let yml = "steps:\n  a: { needs: b, uses: links, enabled: false }\n  b: { needs: a, uses: links, enabled: false }\n  c: { needs: x, uses: y, enabled: false }\n  d: { uses: links, enabled: false }\n  write: { inputs: '**', needs: a, uses: write }\n"
     let wf = load_workflow_yaml(yml, "bouze.yml")?.workflow
     assert workflow_to_yaml(wf) == "steps:\n  write: { inputs: \"**\", uses: write }\n"
 }
 
-test "a step without needs and inputs is an error" {
-    let plain = try { load_workflow_yaml("steps:\n  write: { uses: write }\n", "bouze.yml")? }
-    let off = try { load_workflow_yaml("steps:\n  pages: { inputs: '**', uses: frontmatter, enabled: false }\n  write: { needs: pages, uses: write }\n", "bouze.yml")? }
-    for r in [plain, off] {
-        assert r is .Err(e) && e.msg == "step 'write' has no 'needs' and no 'inputs', so nothing enters it"
+test "errors in the needs and uses of a step stop the build" {
+    for (yml, msg) in [
+        ("steps:\n  write: { uses: write }\n", "step 'write' has no 'needs' and no 'inputs', so nothing enters it"),
+        ("steps:\n  pages: { inputs: '**', uses: frontmatter, enabled: false }\n  write: { needs: pages, uses: write }\n", "step 'write' has no 'needs' and no 'inputs', so nothing enters it"),
+        ("steps:\n  pages: { needs: x, uses: frontmatter, enabled: false }\n  write: { needs: pages, uses: write }\n", "step 'write' needs unknown step 'x'"),
+        ("steps:\n  write: { inputs: '**', uses: wrote }\n", "unknown built-in step 'wrote'"),
+    ] {
+        let r = try { load_workflow_yaml(yml, "bouze.yml")? }
+        assert r is .Err(e) && e.msg == msg
     }
-}
-
-test "an unknown name in the uses of a step is an error" {
-    let r = try { load_workflow_yaml("steps:\n  write: { inputs: '**', uses: wrote }\n", "bouze.yml")? }
-    assert r is .Err(e) && e.msg == "unknown built-in step 'wrote'"
 }

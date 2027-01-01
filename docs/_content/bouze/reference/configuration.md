@@ -246,11 +246,11 @@ Bouze validates the workflow before reading site files and exits with code `1` o
 | `invalid step name '<name>'` | Step name does not match `[a-z][a-z0-9-]*` or exceeds 64 characters. |
 | `duplicate step name '<name>'` | Two steps share the same name. |
 | `step '<name>' must specify 'uses' or 'run'` | Step definition omits `uses`. |
-| `unknown built-in step '<uses>'` | Unrecognized step ID in `uses:`. |
+| `unknown built-in step '<uses>'` | Unrecognized step ID in `uses:` (not checked in disabled steps). |
 | `unknown field '<field>' in step '<name>'` | Unrecognized field inside a step mapping. |
 | `step '<name>' needs unknown step '<dep>'` | A `needs` entry references a step name that is not defined. |
 | `step '<name>' cannot depend on itself` | Self-dependency in `needs`. |
 | `step '<name>' has no 'needs' and no 'inputs', so nothing enters it` | The step gets no files. A disabled step in its `needs` can be the cause. |
 | `workflow contains a dependency cycle` | Cyclic `needs` edges among steps. |
 
-If no step uses `write`, Bouze prints a warning: `no 'write' step: nothing will be written to the output folder`.
+If no step uses `write`, the build prints a warning: `no 'write' step: nothing will be written to the output folder`. `--quiet` hides the warning.

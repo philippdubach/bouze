@@ -764,10 +764,10 @@ test "a build with a disabled step writes the same page as a build without the s
         defer { let _ = try { tmp.close()? } }
         let root = tmp.path()
         std.sys.Fs.make_dir_all("$root/_content")?
-        std.sys.write_text("$root/_content/index.md", "---\ntitle: Hi\n---\n## Hello\n")?
+        std.sys.write_text("$root/_content/index.md", "---\ntitle: Hi\n---\nPages: {{ collections.all | size }}\n")?
 
-        let off = "steps:\n  pages: { inputs: '_content/**', uses: frontmatter }\n  markdown: { needs: pages, uses: markdown }\n  headings: { needs: markdown, uses: headings, enabled: false }\n  write: { needs: headings, uses: write }\n"
-        let without = "steps:\n  pages: { inputs: '_content/**', uses: frontmatter }\n  markdown: { needs: pages, uses: markdown }\n  write: { needs: markdown, uses: write }\n"
+        let off = "steps:\n  pages: { inputs: '_content/**', uses: frontmatter }\n  permalink: { needs: pages, uses: permalink, enabled: false }\n  list: { needs: [permalink, pages], uses: collect }\n  render: { needs: [permalink, list], uses: liquid }\n  write: { needs: render, uses: write }\n"
+        let without = "steps:\n  pages: { inputs: '_content/**', uses: frontmatter }\n  list: { needs: pages, uses: collect }\n  render: { needs: [pages, list], uses: liquid }\n  write: { needs: render, uses: write }\n"
         let pages: Vec<str> = []
         for yml in [off, without] {
             std.sys.write_text("$root/bouze.yml", yml)?
@@ -776,11 +776,11 @@ test "a build with a disabled step writes the same page as a build without the s
             opts.output_dir = "$root/out${pages.len()}"
             opts.quiet = true
             let sum = run_build(opts)?
-            assert sum.steps_run == 3
+            assert sum.steps_run == 4
             assert sum.files_written == 1
-            pages.push(std.sys.Fs.read_text("${sum.output_dir}/_content/index.html")?)
+            pages.push(std.sys.Fs.read_text("${sum.output_dir}/_content/index.md")?)
         }
-        assert pages[0].contains("Hello</h2>")
+        assert pages[0].contains("Pages: 1\n")
         assert pages[0] == pages[1]
     }
 }
@@ -790,15 +790,20 @@ test "a build without a write step gives a warning" {
         let tmp = std.r#test.TempDir.with_prefix("bouze-no-write")?
         defer { let _ = try { tmp.close()? } }
         let root = tmp.path()
-        let warning = "warn: no 'write' step: nothing will be written to the output folder\n"
-        for (enabled, quiet, expected) in [(false, false, warning), (false, true, ""), (true, false, "")] {
-            std.sys.write_text("$root/bouze.yml", "steps:\n  pages: { inputs: '**/*.md', uses: frontmatter }\n  write: { needs: pages, uses: write, enabled: $enabled }\n")?
+        for (steps, quiet, warns) in [
+            ("{}", false, true),
+            ("{ write: { inputs: '**/*.md', uses: write, enabled: false } }", false, true),
+            ("{ write: { inputs: '**/*.md', uses: write, enabled: false } }", true, false),
+            ("{ write: { inputs: '**/*.md', uses: write } }", false, false),
+        ] {
+            std.sys.write_text("$root/bouze.yml", "steps: $steps\n")?
             provide { std.sys.Stdio.Capture } {
                 let opts = BuildOptions.default()
                 opts.source_dir = root.clone()
                 opts.quiet = quiet
                 let _ = run_build(opts)?
-                assert std.sys.Stdio.Capture.stderr_text()? == expected
+                let warning = if warns { "warn: no 'write' step: nothing will be written to the output folder\n" } else { "" }
+                assert std.sys.Stdio.Capture.stderr_text()? == warning
             }
         }
     }
