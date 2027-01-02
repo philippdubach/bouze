@@ -15,6 +15,7 @@ pub fn render_markdown(src: str, extensions: MdExtensions, opts: MarkdownOptions
         text: MdSpan { start: 0, end: 0 },
         line: 0,
         line_at: 0,
+        footnotes: Map.new(),
         tags: [],
         in_link: false,
         image_depth: 0,
@@ -24,7 +25,8 @@ pub fn render_markdown(src: str, extensions: MdExtensions, opts: MarkdownOptions
         warnings: [],
         errors: [],
     }
-    w.write_blocks(opts)
+    w.write_blocks(0, opts)
+    w.write_footnotes(opts)
     let MdWriter { out, has_tabs, math_link, warnings, errors, .. } = move w
     let html = out.into_str_lossy()
     if raw_region_has_markers(src) { html = raw_region_strip_markers(html) }
@@ -40,6 +42,9 @@ priv struct MdWriter {
     /// The line of the position `line_at` in this text.
     line: u64,
     line_at: u64,
+    /// The footnotes with a reference, in the order of their numbers: the name in `id` and `href`, and the position in
+    /// `MdDoc.blocks`.
+    footnotes: Map<str, u64>,
     /// The open `<em>`, `<strong>`, and `<del>`.
     tags: Vec<MdTag>,
     in_link: bool,
@@ -59,17 +64,17 @@ pub fn MdWriter.warn(mut w: MdWriter, line: u64, msg: str) {
     w.warnings.push(TextError { line: line + 1, col: 0, msg: msg.clone() })
 }
 
-/// Write the blocks of the page. Thousands of quotes can be in one another, so this function does not call itself.
-priv fn MdWriter.write_blocks(mut w: MdWriter, opts: MarkdownOptions) {
-    let id = w.doc.blocks[0].first
+/// Write the blocks in the block `root`. Thousands of quotes can be in one another, so this function does not call itself.
+pub fn MdWriter.write_blocks(mut w: MdWriter, root: u64, opts: MarkdownOptions) {
+    let id = w.doc.blocks[root].first
     while id != 0 {
         w.start_block(id, opts)
-        if w.doc.blocks[id].first != 0 {
+        if w.doc.blocks[id].first != 0 && !(w.doc.blocks[id].kind is .Footnote { .. }) {
             id = w.doc.blocks[id].first
             continue
         }
         w.end_block(id, opts)
-        while w.doc.blocks[id].next == 0 && w.doc.blocks[id].parent != 0 {
+        while w.doc.blocks[id].next == 0 && w.doc.blocks[id].parent != root {
             id = w.doc.blocks[id].parent
             w.end_block(id, opts)
         }
@@ -145,6 +150,13 @@ priv fn MdWriter.start_block(mut w: MdWriter, id: u64, opts: MarkdownOptions) {
         }
         .Tabs => w.start_tabs(b.text, opts)
         .Tab { id } => w.start_tab(b.text, id)
+        // `write_footnotes` writes the footnotes
+        .Footnote { label, .. } => {
+            let name = std.text.from_utf8_lossy(label.of(w.doc.text.view_of()))
+            if w.doc.footnotes.lookup(md_label_key(std.bytes.of_str(name))) != .Some(id) {
+                w.warn(b.line, "a footnote before this one has the label '$name', too; the page shows the first one")
+            }
+        }
         .Formula { closed: true } => w.write_formula_block(b.text, b.line)
         .Formula { .. } => w.errors.push(TextError { line: b.line + 1, col: 0, msg: "formula: the block is not closed by a line that ends with $$$$" })
     }
@@ -306,7 +318,7 @@ pub fn MdWriter.write_plain_text(mut w: MdWriter, text: MdSpan) {
 
 priv fn MdWriter.parse_text(mut w: MdWriter, text: MdSpan) {
     w.text = text
-    w.inlines.parse(text.of(w.doc.text.view_of()), w.doc.links, mut w.doc.decoded)
+    w.inlines.parse(text.of(w.doc.text.view_of()), w.doc.links, w.doc.footnotes, mut w.doc.decoded)
 }
 
 /// Take the HTML after the first `start` bytes from `out`.
@@ -338,6 +350,7 @@ priv fn MdWriter.write_inline(mut w: MdWriter, event: MdInline) {
             w.line_at = text.start
             w.write_formula(std.text.from_utf8_lossy(text.of(source)), display, w.line)
         }
+        .FootnoteRef { id } => w.write_footnote_ref(id)
         .Autolink { text, .. } if w.in_link => push_md_text(mut w.out, text.of(decoded))
         .Autolink { url, text } => {
             w.out.push_bytes(b"<a href=\"")

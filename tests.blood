@@ -975,7 +975,7 @@ test "check-links with `errors: warn` prints the broken links, also for a step w
 
 test "headings scanner skips raw elements, ignores data-id, handles > in attrs, and slugs Unicode" {
     provide { std.tasks.PoolTasks } {
-        let html = "<script><h2>Not A Heading</h2></script><style><h2>Also Ignored</h2></style><svg><text><h2>SVG</h2></text></svg><template><h2>Tpl</h2></template><pre><h2>Pre</h2></pre><h2 data-id=\"wrong\" title=\"a > b\">Über — Café!🚀</h2><h3 id=\"custom-id\">Custom</h3>"
+        let html = "<script><h2>Not A Heading</h2></script><style><h2>Also Ignored</h2></style><svg><text><h2>SVG</h2></text></svg><template><h2>Tpl</h2></template><pre><h2>Pre</h2></pre><h2 data-id=\"wrong\" title=\"a > b\">Über — Café!🚀</h2><h3 id=\"custom-id\">Custom</h3><h3>Part<sup id=\"fnref:a\"><a href=\"#fn:a\" class=\"footnote-ref\">1</a></sup> one</h3>"
         let def = test_step("headings", "headings", parse_yaml("anchors: true\nlevels: [2, 3]")?)
         let f = VirtualFile.from_text("/page/index.html", "", html, Metadata.new("/page/"), .None)
         let res = run_headings_step(def, [move f])?
@@ -991,6 +991,8 @@ test "headings scanner skips raw elements, ignores data-id, handles > in attrs, 
         assert !toc_json.contains("wrong")
         assert toc_json.contains("\"id\":\"über--café\"")
         assert toc_json.contains("\"id\":\"custom-id\"")
+        // The number of a footnote is not a part of the heading
+        assert toc_json.contains("\"text\":\"Part one\",\"id\":\"part-one\"")
         assert out.contains("id=\"über--café\"")
     }
 }
@@ -1043,7 +1045,7 @@ test "links base-path rewriting and check-links anchorless fragments, ignore, an
 
 test "minisearch skips script/style/pre headings and handles > in heading attrs" {
     provide { std.tasks.PoolTasks } {
-        let html = "<html><body><main><script><h2>ScriptFake</h2></script><pre><h2>PreFake</h2></pre><h2 id=\"real\" title=\"1 > 0\">Real Heading</h2><p>Searchable body.</p></main></body></html>"
+        let html = "<html><body><main><script><h2>ScriptFake</h2></script><pre><h2>PreFake</h2></pre><h2 id=\"real\" title=\"1 > 0\">Real Heading<sup id=\"fnref:a\">1</sup></h2><p>Searchable body.</p></main></body></html>"
         let f = VirtualFile.from_text("/doc/index.html", "", html, Metadata.new("/doc/"), .None)
         f.metadata.set("title", .Str("Doc"))
         let def = test_step("search", "minisearch", parse_yaml("output: search")?)

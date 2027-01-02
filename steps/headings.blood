@@ -393,7 +393,7 @@ priv fn scan_html_headings(html: str) -> Vec<FoundHeading> {
                 let attrs: view str = html[lt + 3..gt]
                 let existing_id = extract_html_attr(attrs, "id")
                 let inner_html = html[gt + 1..cpos].clone()
-                let plain_text = html_decode_basic(strip_html_tags(inner_html)).trim()
+                let plain_text = html_decode_basic(strip_html_tags(strip_footnote_refs(inner_html))).trim()
                 out.push(FoundHeading {
                     depth,
                     tag_start: lt,

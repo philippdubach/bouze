@@ -14,6 +14,8 @@ pub enum MdInline {
     Code { text: MdSpan },
     Html { text: MdSpan },
     Formula { text: MdSpan, display: bool },
+    /// A reference such as `[^label]` to the footnote `MdDoc.blocks[id]`.
+    FootnoteRef { id: u64 },
     /// An address that is also the text of the link, such as `<https://a.io>`. `url` and `text` are parts of `MdDoc.decoded`.
     Autolink { url: MdSpan, text: MdSpan },
     Link { target: MdTarget },
@@ -91,8 +93,8 @@ pub fn MdInlines.new(math: bool) -> MdInlines {
 /// `.` of `www.a.io`, and the `@` of `me@a.io`.
 priv const MD_INLINE_MARKS: std.bytes.ByteSet = std.bytes.ByteSet.of(b"\\`*_~[]!&<\n:.@$\x1E")
 
-/// Find the inline elements in the text of a block. `links` has the link definitions of the Markdown text.
-pub fn MdInlines.parse(mut p: MdInlines, text: [u8], links: Map<str, MdTarget>, mut decoded: Vec<u8>) {
+/// Find the inline elements in the text of a block. `links` and `footnotes` are from the `MdDoc` of the Markdown text.
+pub fn MdInlines.parse(mut p: MdInlines, text: [u8], links: Map<str, MdTarget>, footnotes: Map<str, u64>, mut decoded: Vec<u8>) {
     p.tokens.clear()
     p.runs.clear()
     p.pairs.clear()
@@ -152,11 +154,16 @@ pub fn MdInlines.parse(mut p: MdInlines, text: [u8], links: Map<str, MdTarget>, 
             }
             '[' => {
                 p.push_text(from, i)
-                p.push_bracket(MdSpan { start: i, end: i + 1 }, false)
-                i = i + 1
+                if md_footnote_ref(text, i, footnotes) is .Some((id, end)) {
+                    p.push(.FootnoteRef { id })
+                    i = end
+                } else {
+                    p.push_bracket(MdSpan { start: i, end: i + 1 }, false)
+                    i = i + 1
+                }
                 from = i
             }
-            '!' if next == '[' => {
+            '!' if next == '[' && md_footnote_ref(text, i + 1, footnotes) is .None => {
                 p.push_text(from, i)
                 p.push_bracket(MdSpan { start: i, end: i + 2 }, true)
                 i = i + 2

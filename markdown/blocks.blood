@@ -32,9 +32,11 @@ pub struct MdExtensions {
     pub containers: bool,
     /// Formulas such as `$x$` and `$$x$$`.
     pub math: bool,
+    /// Footnotes such as `[^label]: text`, and references such as `[^label]`.
+    pub footnotes: bool,
 }
 
-pub fn MdExtensions.none() -> MdExtensions { MdExtensions { containers: false, math: false } }
+pub fn MdExtensions.none() -> MdExtensions { MdExtensions { containers: false, math: false, footnotes: false } }
 
 @derive(Copy)
 pub enum MdKind {
@@ -62,6 +64,8 @@ pub enum MdKind {
     Tab { id: MdSpan },
     /// A formula between `$$` and `$$`. `closed` is false if the second `$$` is missing.
     Formula { closed: bool },
+    /// `[^label]: text`. The writer sets `number` and `refs`, the number of references before the current one.
+    Footnote { label: MdSpan, number: u64, refs: u64 },
 }
 
 /// A block of a Markdown text. `parent`, `prev`, `next`, `first`, and `last` are positions in `MdDoc.blocks`; 0 is no block.
@@ -90,6 +94,8 @@ pub struct MdDoc {
     pub blocks: Vec<MdBlock>,
     /// The link definitions, such as `[name]: /address "title"`.
     pub links: Map<str, MdTarget>,
+    /// The first footnote with each label, as a position in `blocks`.
+    pub footnotes: Map<str, u64>,
     pub aligns: Vec<MdAlign>,
     /// The cells of each table row, as a part of `cells`.
     pub rows: Vec<MdSpan>,
@@ -127,6 +133,8 @@ priv enum MdOpenRule {
     Container { length: u64 },
     /// The block ends at a line with `$$` at its end.
     Formula,
+    /// The next lines need four columns of spaces.
+    Footnote,
 }
 
 priv struct MdParser {
@@ -163,6 +171,7 @@ pub fn parse_md_blocks(src: str, extensions: MdExtensions) -> MdDoc {
             decoded: [],
             blocks: [MdBlock { kind: .Page, line: 0, text: none, parent: 0, prev: 0, next: 0, first: 0, last: 0 }],
             links: Map.new(),
+            footnotes: Map.new(),
             aligns: [],
             rows: [],
             cells: [],
@@ -220,7 +229,7 @@ priv fn MdParser.read_line(mut p: MdParser, line: [u8]) {
                 p.skip(line, indent)
                 true
             }
-            .IndentedCode => {
+            .IndentedCode | .Footnote => {
                 let goes_on = p.blank || p.indent >= 4
                 if goes_on { p.skip(line, 4) }
                 goes_on
@@ -308,6 +317,7 @@ priv fn MdParser.start_block(mut p: MdParser, line: [u8], kept: u64) -> MdStart 
         p.doc.blocks[id].text = p.push_line(rest[2..if closed { end - 2 } else { end }])
         return .Closed
     }
+    if b == '[' && p.extensions.footnotes && p.start_footnote(line, kept) { return .Open }
     if b == '>' {
         let _ = p.take_quote_mark(line)
         let _ = p.add_block(kept, .Quote, .Quote)
@@ -398,7 +408,7 @@ priv fn MdParser.lower(mut p: MdParser, text: MdSpan) {
 }
 
 /// Add a block to the block `open[kept - 1]`, and close the blocks that are open in it.
-priv fn MdParser.add_block(mut p: MdParser, kept: u64, kind: MdKind, rule: MdOpenRule) -> u64 {
+pub fn MdParser.add_block(mut p: MdParser, kept: u64, kind: MdKind, rule: MdOpenRule) -> u64 {
     p.close_to(kept)
     // A list can have only items, and a paragraph or a table can have no blocks
     while p.open[p.open.len() - 1].rule is .List { .. } && !(kind is .Item { .. }) || p.open[p.open.len() - 1].rule is .Line | .Paragraph | .Table {
@@ -416,10 +426,10 @@ priv fn MdParser.add_block(mut p: MdParser, kept: u64, kind: MdKind, rule: MdOpe
     id
 }
 
-priv fn MdParser.end_span(p: MdParser) -> MdSpan { MdSpan { start: p.doc.text.len(), end: p.doc.text.len() } }
+pub fn MdParser.end_span(p: MdParser) -> MdSpan { MdSpan { start: p.doc.text.len(), end: p.doc.text.len() } }
 
 /// Add a part of a line to `doc.text`.
-priv fn MdParser.push_text(mut p: MdParser, text: [u8]) -> MdSpan {
+pub fn MdParser.push_text(mut p: MdParser, text: [u8]) -> MdSpan {
     let start = p.doc.text.len()
     p.doc.text.push_bytes(text)
     MdSpan { start, end: p.doc.text.len() }
@@ -605,7 +615,7 @@ priv fn MdParser.skip_spaces(mut p: MdParser) {
 }
 
 /// Go over `columns` columns of spaces and tabs, or over fewer if the line has fewer.
-priv fn MdParser.skip(mut p: MdParser, line: [u8], columns: u64) {
+pub fn MdParser.skip(mut p: MdParser, line: [u8], columns: u64) {
     let left = std.num.min(columns, p.indent)
     p.indent = p.indent - left
     while left > 0 {
@@ -622,7 +632,7 @@ priv fn MdParser.skip(mut p: MdParser, line: [u8], columns: u64) {
 }
 
 /// Go over the mark at `next`, which has `length` bytes.
-priv fn MdParser.skip_mark(mut p: MdParser, line: [u8], length: u64) {
+pub fn MdParser.skip_mark(mut p: MdParser, line: [u8], length: u64) {
     p.skip_spaces()
     p.at = p.at + length
     p.column = p.column + length

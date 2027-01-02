@@ -46,7 +46,7 @@ test "the class of code has the prefix from the options" {
 /// The HTML of a text with all extensions. A warning is a line such as `! 1: text` after the HTML, and an error is a line such
 /// as `!! 1: text`. The link to the style sheet for formulas is `@`.
 fn extended_html(source: str, opts: MarkdownOptions) -> str {
-    let out = render_markdown(source, MdExtensions { containers: true, math: true }, opts)
+    let out = render_markdown(source, MdExtensions { containers: true, math: true, footnotes: true }, opts)
     let html = out.html.replace("<link rel=\"stylesheet\" href=\"/assets/math/math.0257f140.css\">", "@")
     assert out.has_math == html.contains("@")
     for w in out.warnings { html.push("! ${w.line}: ${w.msg}\n") }
@@ -168,7 +168,7 @@ test "the address of the style sheet for formulas" {
     let opts = MarkdownOptions.default()
     for (output, folder) in [("", "/assets/math/"), ("/", "/"), ("a/b&c", "/a/b&amp;c/")] {
         opts.math.output = output.clone()
-        let html = render_markdown("$$x$$", MdExtensions { containers: false, math: true }, opts).html
+        let html = render_markdown("$$x$$", MdExtensions { math: true, ..MdExtensions.none() }, opts).html
         assert html.starts_with("<p><link rel=\"stylesheet\" href=\"${folder}math.0257f140.css\"><math>")
     }
 }
@@ -203,4 +203,45 @@ test "the messages for errors in formulas" {
     ] {
         std.r#test.assert_eq_str(latex, extended_html("$$$$$latex$$$$", opts), "@<div class=\"math\"></div>\n!! 1: formula: $message\n")
     }
+}
+
+test "footnotes" {
+    let opts = MarkdownOptions.default()
+    let table = r##"
+-- The first reference gives the number. A note can have references, also to itself.
+a[^b], *c*[^a][^b]¶¶[^a]: A¶[^b]: B => <p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup>, <em>c</em><sup id="fnref:a"><a href="#fn:a" class="footnote-ref">2</a></sup><sup id="fnref1:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>B</p></li><li id="fn:a"><p>A</p></li></ol></div>¶
+a[^1]¶¶[^2]: b[^1][^2]¶[^1]: **c**[^2] $x$, `$x$` => <p>a<sup id="fnref:1"><a href="#fn:1" class="footnote-ref">1</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:1"><p><strong>c</strong><sup id="fnref:2"><a href="#fn:2" class="footnote-ref">2</a></sup> @<math><mi>𝑥</mi></math>, <code>$x$</code></p></li><li id="fn:2"><p>b<sup id="fnref1:1"><a href="#fn:1" class="footnote-ref">1</a></sup><sup id="fnref1:2"><a href="#fn:2" class="footnote-ref">2</a></sup></p></li></ol></div>¶
+-- A label is the same as the label of a link
+[^My A→note] [^MY→A NOTE][^a"&*b*]¶¶[^my a→note]: a¶[^A"&*b*]: c => <p><sup id="fnref:my-a-note"><a href="#fn:my-a-note" class="footnote-ref">1</a></sup> <sup id="fnref1:my-a-note"><a href="#fn:my-a-note" class="footnote-ref">1</a></sup><sup id="fnref:A&quot;&amp;*b*"><a href="#fn:A&quot;&amp;*b*" class="footnote-ref">2</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:my-a-note"><p>a</p></li><li id="fn:A&quot;&amp;*b*"><p>c</p></li></ol></div>¶
+-- An id cannot have spaces. Each footnote has its own id.
+[^a-b][^a-b-3][^a b][^a→b]¶¶[^a b]: c¶[^a-b]: d¶[^a-b-3]: e => <p><sup id="fnref:a-b"><a href="#fn:a-b" class="footnote-ref">1</a></sup><sup id="fnref:a-b-3"><a href="#fn:a-b-3" class="footnote-ref">2</a></sup><sup id="fnref:a-b-3-3"><a href="#fn:a-b-3-3" class="footnote-ref">3</a></sup><sup id="fnref1:a-b-3-3"><a href="#fn:a-b-3-3" class="footnote-ref">3</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:a-b"><p>d</p></li><li id="fn:a-b-3"><p>e</p></li><li id="fn:a-b-3-3"><p>c</p></li></ol></div>¶
+-- These texts are not references
+[^zz] [^a-z]+ [^ ] [^] \[^a] [\^a] `[^a]` <b title="[^a]"> ␞[^a]␞ [^zz](/c) [^a](/c)¶¶[^a]: b => <p>[^zz] [^a-z]+ [^ ] [^] [^a] [^a] <code>[^a]</code> <b title="[^a]"> [^a] <a href="/c">^zz</a> <sup id="fnref:a"><a href="#fn:a" class="footnote-ref">1</a></sup>(/c)</p>¶<div class="footnotes"><hr /><ol><li id="fn:a"><p>b</p></li></ol></div>¶
+-- These lines are not notes
+a[^b]¶¶    [^b]: c¶¶[^b] : d¶[^]: e¶\[^b]: f¶[^b]¶: g => <p>a[^b]</p>¶<pre><code>[^b]: c¶</code></pre>¶<p>[^b] : d¶[^]: e¶[^b]: f¶[^b]¶: g</p>¶
+-- The page does not show a note without a reference, or the second note with a label
+a¶¶[^b]: c[^d]¶[^d]: e => <p>a</p>¶
+a[^b]¶¶[^b]: c¶¶[^B]: d => <p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>c</p></li></ol></div>¶! 5: a footnote before this one has the label 'B', too; the page shows the first one¶
+-- The blocks of a note have four spaces or a tab before them, but a paragraph also goes on without spaces
+a[^b]¶¶[^b]:¶    c¶d ¶¶¶→e¶¶    - f¶¶      g¶    ~~~¶    [^b]: h¶¶    ~~~¶i => <p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<p>i</p>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>c¶d</p>¶<p>e</p>¶<ul>¶<li><p>f</p>¶<p>g</p>¶</li>¶</ul>¶<pre><code>[^b]: h¶¶</code></pre></li></ol></div>¶
+a[^b]¶¶[^b]: # c¶  d¶¶[^c]:     e¶   f => <p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<p>d</p>¶<div class="footnotes"><hr /><ol><li id="fn:b"><h1>c</h1></li></ol></div>¶
+-- A note can interrupt a paragraph. It can be in other blocks.
+a[^b]¶   [^b]: c¶d¶¶e => <p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<p>e</p>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>c¶d</p></li></ol></div>¶
+- a[^b]¶¶  [^b]: c¶- d¶¶> [^e]: f¶¶[^e]¶:::tip¶[^g]: h[^g]¶::: => <ul>¶<li><p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶</li>¶<li><p>d</p>¶</li>¶</ul>¶<blockquote>¶</blockquote>¶<p><sup id="fnref:e"><a href="#fn:e" class="footnote-ref">2</a></sup></p>¶<aside aria-label="Tip" class="aside aside--tip"><p class="aside__title" aria-hidden="true">Tip</p>¶<div class="aside__content">¶</div>¶</aside>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>c</p></li><li id="fn:e"><p>f</p></li></ol></div>¶
+-- Code can have more than one line. Its text does not change, and a reference in code has no number.
+`a $x$¶b [^c]` d[^c]¶¶[^c]: e => <p><code>a $x$ b [^c]</code> d<sup id="fnref:c"><a href="#fn:c" class="footnote-ref">1</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:c"><p>e</p></li></ol></div>¶
+- ``a ` $x$¶  b¶  c [^c]`` d[^c]¶¶[^c]: e => <ul>¶<li><code>a ` $x$ b c [^c]</code> d<sup id="fnref:c"><a href="#fn:c" class="footnote-ref">1</a></sup></li>¶</ul>¶<div class="footnotes"><hr /><ol><li id="fn:c"><p>e</p></li></ol></div>¶
+> `a¶> b $x` y$[^c]¶¶[^c]: d => <blockquote>¶<p><code>a b $x</code> y$<sup id="fnref:c"><a href="#fn:c" class="footnote-ref">1</a></sup></p>¶</blockquote>¶<div class="footnotes"><hr /><ol><li id="fn:c"><p>d</p></li></ol></div>¶
+    $x$¶    [^c]¶¶[^c]: d => <pre><code>$x$¶[^c]¶</code></pre>¶
+a ` $x$¶b[^c]¶¶c ` d¶¶[^c]: e => <p>a ` @<math><mi>𝑥</mi></math>¶b<sup id="fnref:c"><a href="#fn:c" class="footnote-ref">1</a></sup></p>¶<p>c ` d</p>¶<div class="footnotes"><hr /><ol><li id="fn:c"><p>e</p></li></ol></div>¶
+-- In a heading, a table, a link, the description of an image, and the title of an aside
+# a[^b]¶|[^b]|¶|-|¶¶[^b]: c => <h1>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></h1>¶<table>¶<thead>¶<tr>¶<th><sup id="fnref1:b"><a href="#fn:b" class="footnote-ref">1</a></sup></th>¶</tr>¶</thead>¶</table>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>c</p></li></ol></div>¶
+[a[^b]](/c) ![a [^b]](/c)![^b]¶¶[^b]: d => <p><a href="/c">a<sup id="fnref:b">1</sup></a> <img src="/c" alt="a " />!<sup id="fnref1:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>d</p></li></ol></div>¶
+:::tip[a[^b]]¶:::¶¶[^b]: c => <aside aria-label="a" class="aside aside--tip"><p class="aside__title">a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<div class="aside__content">¶</div>¶</aside>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>c</p></li></ol></div>¶
+-- The messages have the line in the page
+a[^b]¶¶[^b]: c¶¶    $\foo$ => <p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>c</p>¶<p></p></li></ol></div>¶!! 5: formula: unknown command '\foo'¶
+"##
+    for (source, html) in md_rows(table) { std.r#test.assert_eq_str(source, extended_html(source, opts), html) }
+    assert render_markdown_basic("[^a]\n\n[^a]: /b") == "<p><a href=\"/b\">^a</a></p>\n"
+    assert strip_footnote_refs("<sup>a</sup><sup id=\"fnref:b\">1</sup> c") == "<sup>a</sup> c"
 }
