@@ -114,6 +114,7 @@ markdown:
 | `mermaid` | boolean | `false` | Renders `mermaid` fenced code blocks to inline SVG diagrams. |
 | `graphviz` | boolean | `false` | Renders `dot` and `graphviz` fenced code blocks to inline SVG diagrams. |
 | `charts` | boolean | `false` | Renders `chart` YAML fenced code blocks to inline SVG charts. |
+| `broken-links` | string | `warn` | The result of a relative link to a `.md` file that does not exist or has no page: `warn` prints a warning, `fail` stops the build, and `ignore` prints no message. See [Broken links](steps/markdown.md#broken-links). |
 
 ### `markdown.aside`
 

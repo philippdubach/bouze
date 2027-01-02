@@ -64,6 +64,11 @@ pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Fs, std.sys
         std.sys.Stdio.eprintln("warn: no 'write' step: nothing will be written to the output folder")
     }
 
+    // `check-links` reports the broken links of the whole site
+    if loaded.markdown.broken_links == "warn" && loaded.workflow.steps.any(|s| s.uses == "check-links") {
+        loaded.markdown.broken_links = "ignore"
+    }
+
     let output_dir = if !opts.output_dir.is_empty() {
         opts.output_dir.clone()
     } else if loaded.site.output_folder.starts_with("/") {

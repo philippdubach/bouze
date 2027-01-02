@@ -11,7 +11,8 @@ priv struct CollectItem {
 }
 
 /// `uses: collect`: builds `collections.all`, `collections.<tag>`, `collections.urls`,
-/// and `collections:sources` (source path -> output path, for the links in Markdown pages).
+/// and `collections:sources` (source path -> output path, for the links in Markdown pages). The output path
+/// of a `.md` file without a page is empty.
 pub fn run_collect_step(
     def: StepDefinition,
     files: Vec<VirtualFile>,
@@ -27,7 +28,7 @@ pub fn run_collect_step_groups(
     step_files: Vec<Vec<VirtualFile>>,
     dep_indices: Vec<u64>,
     scopes: ScopeSet,
-    _ctx: BuildContext,
+    ctx: BuildContext,
 ) -> StepResult fails { BouzeError } {
     let name = if def.with_opts.obj_get("name") is .Some(.Str(s)) && !s.is_empty() { s } else { "collections" }
     let include_content = def.with_opts.obj_get("content") == .Some(.Bool(true))
@@ -97,6 +98,14 @@ pub fn run_collect_step_groups(
                 collection: move coll,
                 tags: move tags,
             })
+        }
+    }
+
+    if name == "collections" {
+        for df in ctx.disk_files {
+            if df.vpath.ends_with(".md") && !seen_sources.contains(df.vpath) {
+                source_entries.push(NodeEntry { key: df.vpath.clone(), value: .Str("") })
+            }
         }
     }
 

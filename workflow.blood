@@ -508,7 +508,10 @@ priv fn parse_markdown_section(val: Node, mut md_opts: MarkdownOptions, mut key_
                 if e.value is .Str(s) { md_opts.links_mode = s.clone() }
             }
             "broken-links" => {
-                if e.value is .Str(s) { md_opts.broken_links = s.clone() }
+                match e.value {
+                    .Str(s) if s == "warn" || s == "fail" || s == "ignore" => { md_opts.broken_links = s.clone() }
+                    _ => fail err("'broken-links' in 'markdown' must be 'warn', 'fail' or 'ignore'")
+                }
             }
             "code" => {
                 if e.value is .Obj(ce) {
@@ -920,6 +923,7 @@ test "an error in a workflow file shows the position and the step" {
         ("site:\n  content: a\n  title: b\n", "(3,3): unknown key 'title' in 'site'; expected 'content', 'data', 'includes', 'shortcodes', 'output', 'url', 'sitemap' or 'parallelism'"),
         ("markdown: 1\n", "(1,1): 'markdown' must be a mapping"),
         ("markdown:\n  links: auto\n  charts: 1\n", "(3,3): 'charts' must be true or false"),
+        ("markdown:\n  broken-links: no\n", "(2,3): 'broken-links' in 'markdown' must be 'warn', 'fail' or 'ignore'"),
         ("markdown:\n  aside:\n    tag: div\n    kind: [a]\n", "(4,5): unknown key 'kind' in 'markdown.aside'; did you mean 'kinds'?"),
         ("markdown:\n  tabs: { output: a, urls: b }\n", "(2,22): unknown key 'urls' in 'markdown.tabs'; did you mean 'url'?"),
         ("markdown:\n  math: { macro: {} }\n", "(2,11): unknown key 'macro' in 'markdown.math'; did you mean 'macros'?"),

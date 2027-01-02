@@ -63,7 +63,7 @@ pub fn run_liquid_step(
         let cl = par_chunk_len(ctx.parallelism, workers, files.len())
         let failed = std.sync.Atomic.new(false)
         let first_err: std.sync.Mutex<Option<(u64, str)>> = std.sync.Mutex.new(.None)
-        let shared_warns: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+        let shared_warns = ChunkMessages.new()
         std.tasks.par_for_chunks_mut(mut files, cl, |chunk_idx, mut chunk| {
             let base = chunk_idx * cl
             let local_warns: Vec<str> = []
@@ -88,21 +88,15 @@ pub fn run_liquid_step(
                     return
                 }
             }
-            if !local_warns.is_empty() {
-                shared_warns.with(|mut sw| {
-                    for w in local_warns {
-                        sw.push(w.clone())
-                    }
-                })
-            }
+            shared_warns.add(chunk_idx, local_warns)
         })
-        warnings = shared_warns.into_inner()
+        warnings = shared_warns.join()
         if first_err.into_inner() is .Some((_, msg)) {
             fail err(msg)
         }
     }
     if !ctx.quiet {
-        for w in warnings {
+        for w in distinct_strs(warnings) {
             std.sys.Stdio.eprintln("warn: $w")
         }
     }

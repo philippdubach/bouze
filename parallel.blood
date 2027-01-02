@@ -46,6 +46,44 @@ pub fn worker_range(wid: u64, workers: u64, total: u64) -> (u64, u64) {
     (start, start + len)
 }
 
+/// Messages of the chunks of `par_for_chunks_mut`. The chunks end in any order.
+pub linear struct ChunkMessages {
+    priv parts: std.sync.Mutex<Vec<(u64, Vec<str>)>>,
+}
+
+pub fn ChunkMessages.new() -> ChunkMessages {
+    ChunkMessages { parts: std.sync.Mutex.new([]) }
+}
+
+pub fn ChunkMessages.add(c: ChunkMessages, chunk_idx: u64, messages: Vec<str>) {
+    if !messages.is_empty() {
+        c.parts.with(|mut parts| { parts.push((chunk_idx, messages.clone())) })
+    }
+}
+
+/// All messages in the order of the files.
+pub fn ChunkMessages.join(move c: ChunkMessages) -> Vec<str> {
+    let ChunkMessages { parts } = move c
+    let sorted = parts.into_inner()
+    sorted.sort_by { a, b => a.0.cmp(b.0) }
+    let out: Vec<str> = []
+    for part in sorted {
+        for m in part.1 {
+            out.push(m.clone())
+        }
+    }
+    out
+}
+
+/// The different strings of `xs`. The pages of a pagination have the same source file and the same messages.
+pub fn distinct_strs(xs: Vec<str>) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    for x in xs {
+        seen.insert(x.clone())
+    }
+    seen.items()
+}
+
 /// Compact out any `VirtualFile` entries whose `path` was cleared to `""` (dropped drafts / `permalink: false`).
 pub fn compact_non_empty_files(move files: Vec<VirtualFile>) -> Vec<VirtualFile> {
     let out: Vec<VirtualFile> = []
@@ -101,4 +139,13 @@ test "site.parallelism sets the number of workers, and -p wins" {
         let r = try { load_workflow_yaml("site:\n  parallelism: $value\n", "bouze.yml")? }
         assert r is .Err(e) && e.msg == "bouze.yml(2,3): 'parallelism' in 'site' must be a positive integer"
     }
+}
+
+test "messages of parallel chunks are in the order of the files" {
+    let messages = ChunkMessages.new()
+    messages.add(2, ["e"])
+    messages.add(0, ["a", "b"])
+    messages.add(3, [])
+    messages.add(1, ["c", "d"])
+    assert std.text.join(messages.join(), " ") == "a b c d e"
 }

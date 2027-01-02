@@ -355,6 +355,30 @@ priv fn resolve_path_checked(base_dir: str, rel: str) -> Option<str> {
     .Some(out.to_str() ?? "/")
 }
 
+/// Render the Markdown text of a tag to HTML, and report the problems in the text.
+priv fn render_tag_markdown(
+    source: str,
+    mut lctx: liquid.TemplateContext,
+    scopes: ScopeSet,
+    meta: Metadata,
+    ctx: BuildContext,
+    page_path: str,
+    file_source_path: str,
+    sources_map: Map<str, str>,
+) -> str fails { liquid.Error } {
+    let opts = ctx.markdown.clone()
+    if vpath_ext(page_path) == ".md" && scopes.resolve_bool(meta, "markdown") != .Some(false) {
+        // The `markdown` step finds the same links in the page and reports them
+        opts.broken_links = "ignore"
+    }
+    let res = render_bouze_markdown_with_sources(source, file_source_path, sources_map, opts)
+    for w in res.warnings { lctx.warn(w) }
+    if !res.broken_links.is_empty() {
+        fail liquid.Error.new(.Render, std.text.join(res.broken_links, "\n"))
+    }
+    res.html
+}
+
 priv fn is_ambient_markdown(lctx: liquid.TemplateContext, default_md: bool) -> bool {
     match lctx.get_ambient("__markdown") {
         .Some(.Bool(b)) => b
@@ -497,18 +521,18 @@ pub layer DouzeTags(
 
         match name {
             "markdown" => {
-                let res = render_bouze_markdown_with_sources(source, file_source_path, sources_map, ctx.markdown)
+                let html = render_tag_markdown(source, mut lctx, scopes, meta, ctx, page_path, file_source_path, sources_map)?
                 if md_page {
-                    out.push_str(raw_region_encode(res.html))
+                    out.push_str(raw_region_encode(html))
                 } else {
-                    out.push_str(res.html)
+                    out.push_str(html)
                 }
                 .Done
             }
             "slot" => {
                 let slot_name = if arg.positional(0u64) is .Some(v) { v.to_liquid_str() } else { "" }
                 let body = if md_page {
-                    render_bouze_markdown_with_sources(source, file_source_path, sources_map, ctx.markdown).html
+                    render_tag_markdown(source, mut lctx, scopes, meta, ctx, page_path, file_source_path, sources_map)?
                 } else {
                     source
                 }
@@ -524,7 +548,7 @@ pub layer DouzeTags(
                 if ctx.shortcode_idx.lookup(name) is .Some(sidx) {
                     let sc = ctx.shortcodes[sidx]
                     let body = if md_page {
-                        let rendered_md = render_bouze_markdown_with_sources(source, file_source_path, sources_map, ctx.markdown).html
+                        let rendered_md = render_tag_markdown(source, mut lctx, scopes, meta, ctx, page_path, file_source_path, sources_map)?
                         if !sc.is_display_block {
                             markdown_inline_unwrap(rendered_md)
                         } else {
@@ -703,8 +727,7 @@ priv fn render_include_markdown_tag(
         let prefix = markdown_container_prefix(lctx.tag_line_prefix())
         out.push_str(indent_markdown(markdown, prefix))
     } else {
-        let html = render_bouze_markdown_with_sources(markdown, file_source_path, sources_map, ctx.markdown).html
-        out.push_str(html)
+        out.push_str(render_tag_markdown(markdown, mut lctx, scopes, meta, ctx, page_path, file_source_path, sources_map)?)
     }
 }
 

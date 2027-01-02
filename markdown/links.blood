@@ -142,13 +142,14 @@ priv fn link_path_end(href: str) -> u64 {
 }
 
 /// Change the relative links in the HTML of a Markdown page to the addresses of the files that they lead to.
-pub fn rewrite_md_links(html: str, source_path: str, sources: Map<str, str>) -> Option<str> {
+/// `broken` gets a message for each link to a `.md` file that has no page.
+pub fn rewrite_md_links(html: str, source_path: str, sources: Map<str, str>, mut broken: Set<str>) -> Option<str> {
     let folder = vpath_get_dir(source_path)
-    rewrite_html_urls(html) { href => md_link_address(href, folder, sources) }
+    rewrite_html_urls(html) { href => md_link_address(href, folder, sources, mut broken) }
 }
 
 /// The new address for `href`, a link in a page of the source folder `folder`, or `.None` to keep it.
-priv fn md_link_address(href: str, folder: str, sources: Map<str, str>) -> Option<str> {
+priv fn md_link_address(href: str, folder: str, sources: Map<str, str>, mut broken: Set<str>) -> Option<str> {
     if href.is_empty() || href.starts_with("/") || href.starts_with("#") || has_url_scheme(href) {
         return .None
     }
@@ -157,8 +158,20 @@ priv fn md_link_address(href: str, folder: str, sources: Map<str, str>) -> Optio
     if path.is_empty() || path.contains("\\") {
         return .None
     }
-    let .Some(url) = sources.lookup(vpath_join(folder, path)) else { return .None }
-    .Some("${html_encode(encode_url_path(url))}${href[cut..href.len()]}")
+    let suffix = href[cut..href.len()].clone()
+    let target = vpath_join(folder, path)
+    if sources.lookup(target) is .Some(url) && !url.is_empty() {
+        return .Some("${html_encode(encode_url_path(url))}$suffix")
+    }
+    if path.ends_with(".md") {
+        let reason = if sources.contains(target) {
+            "is not published ('permalink: false', a draft, or not an input of the workflow)"
+        } else {
+            "does not exist"
+        }
+        broken.insert("broken link '$path${html_decode_basic(suffix)}': '$target' $reason")
+    }
+    .None
 }
 
 test "a relative link becomes the address of its file, also if the name has other characters" {
@@ -192,6 +205,7 @@ test "a relative link becomes the address of its file, also if the name has othe
     ] {
         let out = render_bouze_markdown_with_sources(source, "/_content/docs/a.md", sources, MarkdownOptions.default())
         assert out.html.contains(html)
+        assert out.warnings.is_empty()
     }
 }
 
@@ -201,7 +215,9 @@ test "an address that is not a relative path of a file stays the same" {
         sources.insert(file.clone(), "/wrong/")
     }
     for address in ["", "/a.md", "#a.md", "?a.md", "//host/a.md", "https://example.com/a.md", "mailto:a@b.md", "a:b.md", "data:,a.md", "sub/", "sub%5Ca.md", "none.png"] {
-        assert rewrite_md_links("<a href=\"$address\">x</a>", "/_content/page.md", sources) is .None
+        let broken: Set<str> = Set.new()
+        assert rewrite_md_links("<a href=\"$address\">x</a>", "/_content/page.md", sources, mut broken) is .None
+        assert broken.is_empty()
     }
 }
 
@@ -221,11 +237,36 @@ test "the addresses in all forms of HTML attributes change" {
         ("<TEXTAREA><img src=\"c.png\"></TEXTAREA><img src=\"c.png\">", "<TEXTAREA><img src=\"c.png\"></TEXTAREA><img src=\"/img/c.png\">"),
         ("1 < 2 <img src=\"c.png\">", "1 < 2 <img src=\"/img/c.png\">"),
     ] {
-        assert rewrite_md_links(html, "/page.md", sources) == .Some(expected.clone())
+        let broken: Set<str> = Set.new()
+        assert rewrite_md_links(html, "/page.md", sources, mut broken) == .Some(expected.clone())
     }
     for html in ["", "text", "<", "<a", "<img src", "<img src=", "<img src=\"c.png", "<img data-srcs=\"c.png\" title=\"src=c.png\">", "<img srcset=\" , \">", "</a href=\"none.png\">"] {
-        assert rewrite_md_links(html, "/page.md", sources) is .None
+        let broken: Set<str> = Set.new()
+        assert rewrite_md_links(html, "/page.md", sources, mut broken) is .None
     }
+}
+
+test "a broken link to a Markdown file gives one message" {
+    let sources: Map<str, str> = Map.new()
+    sources.insert("/_content/draft.md", "")
+    let source = "[a](<no ne.md#x>) [b](no%20ne.md#x) ![c](none.png) [d](draft.md) [e](/none.md)"
+    let missing = "broken link 'no ne.md#x': '/_content/no ne.md' does not exist"
+    let draft = "broken link 'draft.md': '/_content/draft.md' is not published ('permalink: false', a draft, or not an input of the workflow)"
+    for (setting, warnings, broken_links) in [
+        ("warn", "$missing\n$draft", ""),
+        ("fail", "", "$missing\n$draft"),
+        ("ignore", "", ""),
+    ] {
+        let opts = MarkdownOptions.default()
+        opts.broken_links = setting.clone()
+        let out = render_bouze_markdown_with_sources(source, "/_content/a.md", sources, opts)
+        assert std.text.join(out.warnings, "\n") == warnings
+        assert std.text.join(out.broken_links, "\n") == broken_links
+        assert out.html.contains("<a href=\"no%20ne.md#x\">a</a>")
+    }
+    // Without a source file or a list of pages, no link is broken
+    assert render_bouze_markdown_with_sources(source, "", sources, MarkdownOptions.default()).warnings.is_empty()
+    assert render_bouze_markdown_with_sources(source, "/_content/a.md", Map.new(), MarkdownOptions.default()).warnings.is_empty()
 }
 
 test "links in tags and in included files are correct" {
@@ -264,6 +305,45 @@ test "links in tags and in included files are correct" {
             ("docs/b/index.html", "<a href=\"/docs/two%20words/\">in part</a>"),
         ] {
             assert std.sys.Fs.read_text("$root/_site/$file")?.contains(text)
+        }
+    }
+}
+
+test "the setting broken-links gives a warning, an error, or no message" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-broken-links")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/_content")?
+        std.sys.write_text("$root/_content/draft.md", "---\ndraft: true\n---\nText\n")?
+        std.sys.Fs.make_dir_all("$root/_includes")?
+        std.sys.write_text("$root/_includes/base.html", "---\n---\n{% markdown %}[d](draft.md){% endmarkdown %}{{ content }}")?
+        // Each of these files has two pages with the same links
+        let two_pages = "names: [x, y]\npagination: { data: names, size: 1 }"
+        std.sys.write_text("$root/_content/list.md", "---\n$two_pages\n---\n[a](none.md)\n\n{% markdown %}[b](draft.md){% endmarkdown %}\n")?
+        let in_page = "/_content/list.md: broken link 'none.md': '/_content/none.md' does not exist"
+        let in_tag = "/_content/list.md: broken link 'draft.md': '/_content/draft.md' is not published ('permalink: false', a draft, or not an input of the workflow)"
+        let in_html = "/_content/page.html(6,1): broken link 'none.md': '/_content/none.md' does not exist"
+        let in_source = "/_content/source.md(4,14): broken link 'none.md': '/_content/none.md' does not exist"
+        let in_layout = "/_content/page.html: /_includes/base.html(3,1): broken link 'draft.md': '/_content/draft.md' is not published ('permalink: false', a draft, or not an input of the workflow)"
+        let steps = "steps:\n  pages: { inputs: '_content/**', uses: frontmatter }\n  permalink: { needs: pages, uses: permalink, with: { root: _content } }\n  collections: { needs: permalink, uses: collect }\n  render: { needs: [permalink, collections], uses: liquid }\n  markdown: { needs: render, uses: markdown }\n  links: { needs: markdown, uses: links }\n  check-links: { needs: links, uses: check-links }\n  write: { needs: links, uses: write }\n"
+        for (target, settings, warnings, error) in [
+            ("none.md", "", "warn: $in_html\nwarn: $in_source\nwarn: markdown: $in_page\nwarn: markdown: $in_tag\nwarn: $in_layout\n", ""),
+            ("none.md", "markdown: { broken-links: ignore }", "", ""),
+            ("none.md", "markdown: { broken-links: fail }", "", in_html),
+            ("list.md", "markdown: { broken-links: fail }", "", "markdown: 2 broken link(s):\n$in_page\n$in_tag"),
+            ("list.md", steps, "", "check-links: 2 broken link(s):"),
+        ] {
+            std.sys.write_text("$root/_content/page.html", "---\nlayout: base\n$two_pages\n---\n{% markdown %}[c]($target){% endmarkdown %}\n")?
+            std.sys.write_text("$root/_content/source.md", "---\nmarkdown: false\n---\n[e](none.md) {% markdown %}[f]($target){% endmarkdown %}\n")?
+            std.sys.write_text("$root/bouze.yml", settings)?
+            provide { std.sys.Stdio.Capture } {
+                let opts = BuildOptions.default()
+                opts.source_dir = root.clone()
+                let message = if try { run_build(opts)? } is .Err(e) { e.msg.clone() } else { "" }
+                assert message.contains(error) && message.is_empty() == error.is_empty()
+                assert std.sys.Stdio.Capture.stderr_text()? == warnings
+            }
         }
     }
 }

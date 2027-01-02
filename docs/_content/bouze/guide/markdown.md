@@ -83,7 +83,7 @@ If a name contains a space, put the address in angle brackets, or write `%20`:
 ![The harbor](my%20photo.png)
 ```
 
-See [Links](../reference/steps/markdown.md#links).
+The build gives a warning for a link to a `.md` file that does not exist. See [Links](../reference/steps/markdown.md#links).
 
 ## Diagrams, charts, and math
 

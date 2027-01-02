@@ -4,6 +4,10 @@ pub struct MarkdownRenderOutput {
     pub html: str,
     pub has_tabs: bool,
     pub has_math: bool,
+    /// Problems in the text. The caller adds the name of the file and prints them.
+    pub warnings: Vec<str>,
+    /// The broken links if `broken-links` is `fail`. The caller stops the build.
+    pub broken_links: Vec<str>,
 }
 
 /// The Markdown renderer with the extensions of Douze:
@@ -232,13 +236,21 @@ pub fn render_bouze_markdown_with_sources(
         raw_region_strip_markers(write_footnotes(html, footnotes))
     }
 
+    let warnings: Vec<str> = []
+    let broken_links: Vec<str> = []
     if !file_source_path.is_empty() && !sources_map.is_empty() {
-        if rewrite_md_links(restored, file_source_path, sources_map) is .Some(html) {
+        let broken: Set<str> = Set.new()
+        if rewrite_md_links(restored, file_source_path, sources_map, mut broken) is .Some(html) {
             restored = move html
+        }
+        match opts.broken_links {
+            "fail" => broken_links = broken.items()
+            "ignore" => {}
+            _ => warnings = broken.items()
         }
     }
 
-    MarkdownRenderOutput { html: move restored, has_tabs, has_math }
+    MarkdownRenderOutput { html: move restored, has_tabs, has_math, warnings: move warnings, broken_links: move broken_links }
 }
 
 priv fn add_placeholder(mut placeholders: Vec<str>, move html: str, block: bool) -> str {

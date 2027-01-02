@@ -51,7 +51,7 @@ pub fn section_keys(section: str) -> KnownNames {
     let (used, ignored): (Vec<str>, Vec<str>) = match section {
         "" => (["site", "markdown", "steps"], ["vars"])
         "site" => (["content", "data", "includes", "shortcodes", "output", "url", "sitemap", "parallelism"], ["code", "theme", "liquid-tag: true", "locales", "timezone: UTC"])
-        "markdown" => (["extensions", "aside", "code", "tabs", "math", "mermaid", "graphviz", "charts"], ["links: true", "broken-links: ignore", "images"])
+        "markdown" => (["extensions", "aside", "code", "tabs", "math", "mermaid", "graphviz", "charts", "broken-links"], ["links: true", "images"])
         "markdown.aside" => (["tag", "class", "kinds", "titles"], ["icons", "titles-from"])
         "markdown.code" => (["class-prefix"], ["passthrough"])
         "markdown.tabs" => (["output", "url"], [])
@@ -247,7 +247,7 @@ test "a setting that asks for what Bouze always does gives no warning" {
         "vars:\n",
         "vars: {}\n",
         "site: { liquid-tag: true, timezone: UTC, theme: '' }\n",
-        "markdown: { links: true, broken-links: ignore, images: {}, aside: { icons: }, code: { passthrough: [] }, math: { macros: {} } }\n",
+        "markdown: { links: true, images: {}, aside: { icons: }, code: { passthrough: [] }, math: { macros: {} } }\n",
         "markdown: { extensions: [PipeTables, gfm-pipetables, footnotes, tasklists, strikethrough, autolinks, alerts, customcontainers] }\n",
         "markdown: { extensions: '' }\n",
         "markdown: { extensions: [] }\n",

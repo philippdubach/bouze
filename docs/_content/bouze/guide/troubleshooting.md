@@ -109,6 +109,10 @@ A fenced code block (` ``` ` or `~~~`) was opened without a matching closing fen
 
 ## Link checking and redirects
 
+### `markdown: <path>: broken link '...'` or `<path>(line,column): broken link '...'`
+
+The link leads to a `.md` file that does not exist or has no page. The address starts from the folder of the page, also for a link in an included file. Correct the link, or set [`broken-links`](../reference/configuration.md#markdown).
+
 ### `check-links: broken link '...'` or `broken anchor '#...'`
 
 - Verify the target file is actually emitted by the build (for example, check that `redirects` or `search` is in `check-links`'s `needs:` if pages link to them).

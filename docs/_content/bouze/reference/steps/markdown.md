@@ -33,7 +33,7 @@ A Markdown page whose `permalink` produced a non-`.md` path (such as `/feed.xml`
 
 ## Links
 
-The step decodes a relative address, finds the file, and writes the address of the file in the output. The query and the fragment stay the same.
+If a [collect](collect.md) step is before this step, `markdown` decodes each relative address, finds the file, and writes the address of the file in the output. The query and the fragment stay the same. Without a `collect` step, the addresses stay the same, and the build gives no message about broken links.
 
 | In the page `_content/docs/a.md` | Result |
 | --- | --- |
@@ -47,6 +47,25 @@ The step decodes a relative address, finds the file, and writes the address of t
 In HTML, the step changes `href`, `src`, `poster`, `data-src`, and each address in `srcset`. It also changes the HTML of tags, shortcodes, and included files. All addresses start from the folder of the page, also in an included file.
 
 These addresses stay the same: paths from the root (`/a.png`), addresses with a scheme or a host (`mailto:`, `//host/a.png`), fragments (`#part`), folders (`../usage/`), and paths with a backslash.
+
+### Broken links
+
+A relative link to a `.md` file stays the same if the file does not exist or has no page. The build gives a warning:
+
+```text
+warn: markdown: /_content/docs/a.md: broken link 'none.md': '/_content/docs/none.md' does not exist
+```
+
+With [`broken-links: fail`](../configuration.md#markdown), the build stops:
+
+```text
+error: markdown: 1 broken link(s):
+/_content/docs/a.md: broken link 'none.md': '/_content/docs/none.md' does not exist
+```
+
+For a link in a tag such as `{% markdown %}`, the message has the place of the tag if the page is an HTML page or has `markdown: false`, for example `/_content/b.html(4,1)`.
+
+If the workflow has a [check-links](check-links.md) step, the `markdown` step gives no warning. `check-links` reports these links, and also links to images and other files that do not exist.
 
 ## Options
 
