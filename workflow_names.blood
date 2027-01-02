@@ -39,7 +39,7 @@ pub fn step_options(uses: str) -> Option<KnownNames> {
         "redirects" => (["data", "manifest"], ["key", "status: 301", "stubs: true", "template", "lists"])
         "check-links" => (["errors", "ignore"], ["skip", "anchors: true", "extensionless", "external: false"])
         "minisearch" => (["output", "skip"], ["levels: [2, 3, 4]", "code: true", "ignore-classes", "fields", "boost", "fuzzy: 0.2", "assets: true"])
-        "sitemap" => (["output", "robots"], ["skip"])
+        "sitemap" => (["output", "robots", "skip"], [])
         "write" => ([], [])
         _ => return .None
     }

@@ -180,10 +180,8 @@ priv fn read_str_or_list(n: Node, field: str, step: str) -> Vec<str> fails { Bou
         .List(items) => {
             let out: Vec<str> = []
             for it in items {
-                match it {
-                    .Str(s) => out.push(s.clone())
-                    other => out.push(other.to_display_str())
-                }
+                let .Str(s) = it else { fail err("'$field' of step '$step' must be a string or list of strings") }
+                out.push(s.clone())
             }
             out
         }
@@ -916,6 +914,10 @@ test "an error in a workflow file shows the position and the step" {
         ("steps:\n  a: { inputs: x }\n", "(2,3): step 'a' must specify 'uses' or 'run'"),
         ("steps:\n  a:\n    inputs: x\n    uses: write\n    use: write\n", "(5,5): unknown field 'use' in step 'a'; did you mean 'uses'?"),
         ("steps:\n  a: { inputs: x, uses: write, needs: 1 }\n", "(2,32): 'needs' of step 'a' must be a string or list of strings"),
+        ("steps:\n  a:\n    uses: write\n    inputs: [x, 5]\n", "(4,5): 'inputs' of step 'a' must be a string or list of strings"),
+        ("steps:\n  a: { inputs: x, uses: write, needs: [5] }\n", "(2,32): 'needs' of step 'a' must be a string or list of strings"),
+        ("steps:\n  a: { inputs: x, uses: write, match: [x, true] }\n", "(2,32): 'match' of step 'a' must be a string or list of strings"),
+        ("steps:\n  a: { inputs: x, run: ls, outputs: [[x]] }\n", "(2,28): 'outputs' of step 'a' must be a string or list of strings"),
         ("steps:\n  a:\n    with: 1\n", "(3,5): 'with' of step 'a' must be a mapping"),
         // The other sections
         ("- steps\n", ": workflow file must be a YAML mapping"),

@@ -69,6 +69,16 @@ sitemap: false
 
 Pages with `noindex: true`, `robots: noindex`, `redirect:`, or named `404.html` / `404/index.html` are excluded automatically.
 
+The option `skip` leaves pages out by their output path. Use it for pages from one template, such as the pages for tags:
+
+```yaml title="bouze.yml"
+  sitemap:
+    needs: layout
+    uses: sitemap
+    with:
+      skip: ["tags/**", "print/**"]
+```
+
 ## Accurate `<lastmod>` dates
 
 `sitemap` picks the first available date from `lastmod`, `updated`, `page.updated` (from [`uses: git`](../reference/steps/git.md)), or `date`. Adding `uses: git` gives every page an accurate commit timestamp in `sitemap.xml` without touching front matter.

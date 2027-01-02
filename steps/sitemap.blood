@@ -28,6 +28,11 @@ pub fn run_sitemap_step_groups(
     let out_path = vpath_file(out_raw)
     let folder = vpath_get_dir(out_path)
     let emit_robots = def.with_opts.obj_get("robots") != .Some(.Bool(false))
+    let skip = if def.with_opts.obj_get("skip") is .Some(globs) {
+        GlobSet.parse(read_str_or_list(globs, "skip", def.name)?)
+    } else {
+        GlobSet.empty()
+    }
 
     let site_url = ctx.site.url.clone()
     if site_url.is_empty() {
@@ -59,6 +64,7 @@ pub fn run_sitemap_step_groups(
                 if !f.path.ends_with(".html") { continue }
                 if !f.path.starts_with(folder) { continue }
                 if f.path.ends_with("/404.html") || f.path == not_found_idx { continue }
+                if !skip.is_empty() && skip.is_match(f.path) { continue }
                 if scopes.resolve_bool(f.metadata, "sitemap") == .Some(false) { continue }
                 if scopes.resolve_bool(f.metadata, "noindex") == .Some(true) { continue }
                 if f.metadata.has_own("redirect") {
@@ -151,5 +157,48 @@ priv fn format_sitemap_dt(dt: DateTimeOffset) -> str {
         utc.format_strftime("%Y-%m-%d")
     } else {
         utc.format_rfc3339()
+    }
+}
+
+test "the option skip and the value of sitemap leave pages out" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-sitemap-skip")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        for dir in ["_content/tags/deep", "_content/old pages", "_content/internal"] {
+            std.sys.Fs.make_dir_all("$root/$dir")?
+        }
+        for (file, text) in [
+            ("_content/index.html", "Home"),
+            ("_content/tags/deep/a.html", "Tag"),
+            ("_content/old pages/a&b.html", "---\npermalink: /old pages/ü&b/\n---\nOld"),
+            ("_content/internal/internal.yml", "sitemap: false\n"),
+            ("_content/internal/a.html", "Not in the sitemap"),
+            ("_content/internal/b.html", "---\nsitemap: true\n---\nIn the sitemap"),
+            ("_content/internal/c.html", "---\nsitemap: {}\n---\nIn the sitemap"),
+            ("_content/internal/d.html", "---\nsitemap:\n---\nIn the sitemap"),
+        ] {
+            std.sys.write_text("$root/$file", text)?
+        }
+        for (skip, addresses, error) in [
+            ("[]", "/ /internal/b/ /internal/c/ /internal/d/ /old%20pages/%C3%BC&amp;b/ /tags/deep/a/", ""),
+            ("tags/**", "/ /internal/b/ /internal/c/ /internal/d/ /old%20pages/%C3%BC&amp;b/", ""),
+            ("[/tags/**, 'old pages/ü*/index.html', index.html]", "/internal/b/ /internal/c/ /internal/d/", ""),
+            ("['**', '!internal/b/**']", "/internal/b/", ""),
+            ("5", "", "'skip' of step 'sitemap' must be a string or list of strings"),
+            ("[a, 5]", "", "'skip' of step 'sitemap' must be a string or list of strings"),
+        ] {
+            std.sys.write_text("$root/bouze.yml", "site: { url: 'https://example.com/' }\nsteps:\n  data: { inputs: '_content/**/*.yml', uses: data, with: { scope: folder } }\n  pages: { needs: data, inputs: '_content/**/*.html', uses: frontmatter }\n  permalink: { needs: pages, uses: permalink, with: { root: _content } }\n  sitemap: { needs: permalink, uses: sitemap, with: { skip: $skip } }\n  write: { needs: sitemap, uses: write }\n")?
+            let opts = BuildOptions.default()
+            opts.source_dir = root.clone()
+            opts.quiet = true
+            let message = if try { run_build(opts)? } is .Err(e) { e.msg.clone() } else { "" }
+            assert message == error
+            if error.is_empty() {
+                let text = std.sys.Fs.read_text("$root/_site/sitemap.xml")?
+                assert text.contains("\n<url><loc>https://example.com${addresses.replace(" ", "</loc></url>\n<url><loc>https://example.com")}</loc></url>\n</urlset>\n")
+                assert text.split("<url>").len() == addresses.split(" ").len() + 1
+            }
+        }
     }
 }

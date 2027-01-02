@@ -22,6 +22,7 @@ The step emits only its generated files, so [write](write.md) must depend on bot
 - Writes percent codes for the characters that an address cannot contain. The page `/two words/` is `https://example.com/two%20words/` in the sitemap.
 - Excludes:
   - 404 pages (`*/404.html` and `<output-dir>/404/index.html`)
+  - Pages whose output path matches `skip`
   - Pages where `sitemap: false` resolves through metadata scopes
   - Pages where `noindex: true` resolves through metadata scopes
   - Pages whose `robots` metadata contains `noindex` or `none` (case-insensitive)
@@ -52,12 +53,14 @@ For each page, `<lastmod>` is populated from the first valid date found in the p
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `output` | path | `sitemap.xml` | Output path of the generated XML sitemap. |
+| `skip` | glob or list of globs | none | Output paths that are not in the sitemap (for example `tags/**`). |
 | `robots` | boolean | `true` | Set to `false` to skip generating `/robots.txt`. |
 
 ## Errors
 
 ```text
 error: step 'sitemap' needs 'site.url' to write absolute sitemap URLs
+error: 'skip' of step 'sitemap' must be a string or list of strings
 ```
 
 ## Example
