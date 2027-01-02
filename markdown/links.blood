@@ -242,8 +242,9 @@ test "links in tags and in included files are correct" {
             ("_content/parts/part.md", "---\npermalink: false\n---\n[part](<two words.md>)\n\n{% markdown %}[in part](<two words.md>){% endmarkdown %}"),
             ("_content/docs/two words.md", "Text\n"),
             ("_content/parts/two words.md", "Text\n"),
+            ("_content/docs/plain.md", "---\nmarkdown: false\n---\nText\n"),
             ("_content/docs/my photo.png", "png"),
-            ("_content/docs/a.md", "{% include 'part.html' %}\n\n{% box %}[box](two%20words.md){% endbox %}\n\n{% include_markdown 'parts/part.md' %}\n"),
+            ("_content/docs/a.md", "[plain](plain.md)\n\n{% include 'part.html' %}\n\n{% box %}[box](two%20words.md){% endbox %}\n\n{% include_markdown 'parts/part.md' %}\n"),
             ("_content/docs/b.html", "---\ntitle: B\n---\n{% markdown %}[tag](two%20words.md){% endmarkdown %}{% include_markdown 'parts/part.md' %}"),
         ] {
             std.sys.write_text("$root/$file", text)?
@@ -253,6 +254,7 @@ test "links in tags and in included files are correct" {
         opts.quiet = true
         let _ = run_build(opts)?
         for (file, text) in [
+            ("docs/a/index.html", "<a href=\"/docs/plain/index.md\">plain</a>"),
             ("docs/a/index.html", "<img src=\"/docs/my%20photo.png\">"),
             ("docs/a/index.html", "<a href=\"/docs/two%20words/\">box</a>"),
             ("docs/a/index.html", "<a href=\"/docs/two%20words/\">part</a>"),

@@ -11,7 +11,7 @@ priv struct CollectItem {
 }
 
 /// `uses: collect`: builds `collections.all`, `collections.<tag>`, `collections.urls`,
-/// and `collections:sources` (source `.md` path -> output URL for Markdown `.md` link rewriting).
+/// and `collections:sources` (source path -> output path, for the links in Markdown pages).
 pub fn run_collect_step(
     def: StepDefinition,
     files: Vec<VirtualFile>,
@@ -52,7 +52,8 @@ pub fn run_collect_step_groups(
             if name == "collections" && !f.source_path.is_empty() {
                 if !seen_sources.contains(f.source_path) {
                     seen_sources.insert(f.source_path.clone())
-                    let val_str = if f.metadata.get_own("url") is .Some(.Str(u)) && !u.is_empty() {
+                    let stays_md = f.path.ends_with(".md") && scopes.resolve_bool(f.metadata, "markdown") == .Some(false)
+                    let val_str = if !stays_md && f.metadata.get_own("url") is .Some(.Str(u)) && !u.is_empty() {
                         normalize_url(u)
                     } else {
                         f.path.clone()

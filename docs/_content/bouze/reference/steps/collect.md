@@ -34,7 +34,7 @@ Items are sorted in ascending order by `(date, path, input index)` (items withou
 | `collections.<name>` | Items whose `collection` or `tags` (string or list, from front matter, folder data, or site data) contain `<name>`. |
 | `collections.urls` | Mapping from normalized URL (trailing `index.html` stripped, e.g. `"/guide/intro/"`) to the first matching item. |
 
-When `with.name` is `"collections"` (the default), the step also records the source-path-to-URL map (`collections:sources`) for all incoming files so [markdown](markdown.md) can rewrite relative `.md` links and relative asset paths cleanly.
+When `with.name` is `"collections"` (the default), the step also records the source-path-to-URL map (`collections:sources`) for all incoming files so [markdown](markdown.md) can rewrite relative `.md` links and relative asset paths cleanly. For a page with `markdown: false`, the map contains the path of the Markdown file in the output, such as `/docs/plain/index.md`.
 
 Bouze's engine automatically indexes each published collection list by URL on `BuildContext` so [`previous_item` and `next_item`](../liquid.md#previous_item-and-next_item) run in O(1) time.
 

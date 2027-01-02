@@ -42,6 +42,7 @@ The step decodes a relative address, finds the file, and writes the address of t
 | `[x](<two words.md>)` or `[x](two%20words.md)` | `/docs/two%20words/` |
 | `[x](c%23.md)` for the file `c#.md` | `/docs/c%23/` |
 | `![x](<my photo.png>)` | `/docs/my%20photo.png` |
+| `[x](plain.md)`, if `plain.md` has `markdown: false` | `/docs/plain/index.md` |
 
 In HTML, the step changes `href`, `src`, `poster`, `data-src`, and each address in `srcset`. It also changes the HTML of tags, shortcodes, and included files. All addresses start from the folder of the page, also in an included file.
 
