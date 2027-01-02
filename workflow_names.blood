@@ -307,20 +307,20 @@ test "a workflow sample can have settings of Douze, and no unknown names" {
     }
 }
 
-test "a build prints the settings that have no effect" {
+test "a build prints the options and the settings that have no effect" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("bouze-workflow-names")?
         defer { let _ = try { tmp.close()? } }
         let root = tmp.path()
         std.sys.write_text("$root/bouze.yml", "markdown: { extensions: [globalization], aside: { titles-from: data } }\n")?
-        for (quiet, text) in [
-            (false, "warn: $root/bouze.yml: Markdown extension 'globalization' in 'markdown' is not supported and has no effect\nwarn: $root/bouze.yml: key 'titles-from' in 'markdown.aside' is not supported and has no effect\n"),
-            (true, ""),
-        ] {
+        for (quiet, print_workflow) in [(false, false), (false, true), (true, false), (true, true)] {
+            let text = if quiet { "" } else { "warn: option '--var' is not supported and has no effect\nwarn: $root/bouze.yml: Markdown extension 'globalization' in 'markdown' is not supported and has no effect\nwarn: $root/bouze.yml: key 'titles-from' in 'markdown.aside' is not supported and has no effect\n" }
             provide { std.sys.Stdio.Capture } {
                 let opts = BuildOptions.default()
                 opts.source_dir = root.clone()
                 opts.quiet = quiet
+                opts.print_workflow = print_workflow
+                opts.warnings = ["option '--var' is not supported and has no effect"]
                 let _ = run_build(opts)?
                 assert std.sys.Stdio.Capture.stderr_text()? == text
             }

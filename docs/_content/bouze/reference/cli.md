@@ -38,11 +38,17 @@ bouze docs
 | `--no-cache` | `false` | Accepted as a no-op (Bouze always runs clean in-memory builds). |
 | `--plain` | `false` | Plain non-interactive output for CI logs. |
 | `-q`, `--quiet` | `false` | Suppress per-step progress output; print errors only. |
-| `-v`, `--verbose` | `false` | Verbose diagnostic output. |
+| `-v`, `--verbose` | `false` | Accepted as a no-op. |
 | `-h`, `--help` | — | Show usage information and exit with code `0`. |
 | `--version` | — | Print the version string and exit with code `0`. |
 
-The value-taking flags `--cache-dir`, `--var`, `--env`, `--trace`, and `--timeline` are also parsed and ignored without error so shared CI scripts can pass them safely.
+Bouze also accepts the options `--cache-dir`, `--var`, `--env`, `--trace`, and `--timeline` of Douze, with their values. They have no effect, and each of them gives a warning:
+
+```text
+warn: option '--var' is not supported and has no effect
+```
+
+The options `--timezone`, `--keep-going`, `--fail-fast`, `--warnings-as-errors`, and `--trace-units` of Douze stop the build.
 
 ## Build date and drafts
 

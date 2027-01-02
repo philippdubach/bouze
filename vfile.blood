@@ -67,6 +67,8 @@ pub struct BuildOptions {
     pub parallelism: u64,
     pub port: u16,
     pub host: str,
+    /// Options on the command line that have no effect.
+    pub warnings: Vec<str>,
 }
 
 pub fn BuildOptions.default() -> BuildOptions {
@@ -85,6 +87,7 @@ pub fn BuildOptions.default() -> BuildOptions {
         parallelism: 0u64,
         port: 8080u16,
         host: "localhost",
+        warnings: [],
     }
 }
 
