@@ -100,9 +100,11 @@ let out = buf.finish()
 | --- | --- | --- | --- |
 | [`Template`](src/ast.blood) | Parse once | Yes | Source text, parsed AST, `has_liquid`, optional `locations` |
 | [`TemplateOptions`](src/options.blood) | Configure once | Yes | Limits, trimming, encoding, default timezone/clock, globals, shared `partials` & `parsed_partials` |
-| [`TemplateContext`](src/options.blood) | Per render (`mut`) | No | Root `data` (with lazy O(1) index above 16 keys), `captured` outputs, per-render overrides & ad-hoc filters/partials |
+| [`TemplateContext`](src/options.blood) | Per render (`mut`) | No | Root `data` (with lazy O(1) index above 16 keys), `captured` outputs, `warnings`, per-render overrides & ad-hoc filters/partials |
 
 > **Note on `ctx.captured`:** `ctx.captured` is automatically cleared at the start of every render, so reusing a `TemplateContext` across multiple renders never leaks stale captures from earlier templates.
+
+A `liquid.Error` has the `line` and the `col` of the tag that failed. If the tag is in an included template, `partial` is the name of this template. `ctx.warnings` contains the warnings that custom tags add with `ctx.warn(message)`. A warning has the same fields as an error.
 
 ### Concurrent rendering across `std.tasks.PoolTasks`
 
@@ -265,7 +267,7 @@ Register custom tag syntax on immutable, `std.Shareable` `ParserOptions` (matchi
 | Arguments | `.with_arguments_tag(name)` | `.with_arguments_block(name)` | `.Arguments(Vec<FilterArgValue>)` (supports positional/named args, hyphenated keys like `aria-hidden: true`, and array literals like `[640, 1280]`) |
 | Raw text | `.with_raw_tag(name)` | `.with_raw_block(name)` | `.Raw(str)` |
 
-All rendering primitives accept `mut ctx: TemplateContext` with live scope and tag-location access (`ctx.get_value`, `ctx.set_value`, `ctx.assign_value`, `ctx.enter_child_scope` / `ctx.release_scope`, `ctx.set_ambient` / `ctx.get_ambient`, `ctx.tag_span`, `ctx.tag_line_prefix`, `ctx.encode_str`, `ctx.take_break` / `ctx.take_continue`):
+All rendering primitives accept `mut ctx: TemplateContext` with live scope and tag-location access (`ctx.get_value`, `ctx.set_value`, `ctx.assign_value`, `ctx.enter_child_scope` / `ctx.release_scope`, `ctx.set_ambient` / `ctx.get_ambient`, `ctx.tag_span`, `ctx.tag_line_prefix`, `ctx.warn`, `ctx.encode_str`, `ctx.take_break` / `ctx.take_continue`):
 
 ```blood
 let parser_opts = liquid.ParserOptions.default()

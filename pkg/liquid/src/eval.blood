@@ -1506,6 +1506,7 @@ pub fn render_into_with_host(
     mut out: std.text.Builder,
 ) needs { Host } fails { Error } {
     ctx.captured.clear()
+    ctx.warnings.clear()
     let max_out = ctx.max_output_size ?? options.max_output_size
     if !tmpl.has_liquid {
         if max_out > 0u64 && tmpl.source.len() > max_out {
@@ -1528,6 +1529,7 @@ pub fn render_with_host(
 ) -> str needs { Host } fails { Error } {
     if !tmpl.has_liquid {
         ctx.captured.clear()
+        ctx.warnings.clear()
         let max_out = ctx.max_output_size ?? options.max_output_size
         if max_out > 0u64 && tmpl.source.len() > max_out {
             fail render_err(.ResourceLimit, "The maximum template output size ($max_out) was exceeded")
@@ -1569,8 +1571,57 @@ priv fn eval_stmts(
                 break
             }
         }
-        eval_stmt(src, stmt, mut st, options, mut ctx, mut out, suppress_text)?
+        try { eval_stmt(src, stmt, mut st, options, mut ctx, mut out, suppress_text)? } catch {
+            e => fail locate_error(move e, src, stmt)
+        }
     }
+}
+
+/// Add the position of the statement to an error without a position.
+priv fn locate_error(move e: Error, src: str, stmt: Stmt) -> Error {
+    if e.line > 0 || !e.partial.is_empty() {
+        return e
+    }
+    let at = match stmt {
+        .Output { at, .. } | .Assign { at, .. } | .If { at, .. } | .Unless { at, .. } | .For { at, .. }
+        | .TableRow { at, .. } | .Case { at, .. } | .Include { at, .. } | .Render { at, .. } | .Cycle { at, .. } => at
+        .CustomTag { span, .. } | .CustomBlock { span, .. } => span.offset
+        _ => return e
+    }
+    let line: u64 = 1
+    let col: u64 = 1
+    advance_lc(src, 0, at, mut line, mut col)
+    Error { line, col, ..e }
+}
+
+/// Evaluate a partial. Its name is added to its errors and warnings.
+priv fn eval_partial(
+    tmpl: Template,
+    name: str,
+    mut st: EvalState,
+    options: TemplateOptions,
+    mut ctx: TemplateContext,
+    mut out: std.text.Builder,
+) needs { Host } fails { Error } {
+    let old_warnings = ctx.warnings.len()
+    try { eval_stmts(tmpl.source, template_stmts(tmpl), mut st, options, mut ctx, mut out, false)? } catch {
+        e => fail error_in_partial(move e, name)
+    }
+    for i in old_warnings..ctx.warnings.len() {
+        if ctx.warnings[i].partial.is_empty() {
+            ctx.warnings[i].partial = name.clone()
+        }
+    }
+}
+
+priv fn parse_partial(src: str, name: str, options: ParserOptions) -> Template fails { Error } {
+    try { parse_with(src, options)? } catch {
+        e => fail error_in_partial(move e, name)
+    }
+}
+
+priv fn error_in_partial(move e: Error, name: str) -> Error {
+    if e.partial.is_empty() { Error { partial: name.clone(), ..e } } else { e }
 }
 
 priv fn eval_stmt(
@@ -1589,7 +1640,7 @@ priv fn eval_stmt(
             }
         }
         .NoOp { .. } => {}
-        .Output(expr) => {
+        .Output { expr, .. } => {
             budget_step(mut st.budget)?
             // 1. Zero-copy fast path for static variable output (`{{ x }}`, `{{ product.name }}`, `{{ a.b.c }}`)
             if !options.strict_variables {
@@ -1614,7 +1665,7 @@ priv fn eval_stmt(
             write_output_val(val, st.enc, mut out, st.budget)?
             budget_check_output(st.budget, out.len())?
         }
-        .Assign { name, value } => {
+        .Assign { name, value, .. } => {
             budget_step(mut st.budget)?
             match eval_arg(value, mut st, options, ctx)? {
                 .Host(at) => {
@@ -1650,7 +1701,7 @@ priv fn eval_stmt(
             }
             st.set_assign(name, .RawStr(move final_str))
         }
-        .If { branches, else_body, is_blank } => {
+        .If { branches, else_body, is_blank, .. } => {
             budget_step(mut st.budget)?
             let sup = suppress_text || is_blank
             let ran = false
@@ -1665,7 +1716,7 @@ priv fn eval_stmt(
                 eval_stmts(src, else_body, mut st, options, mut ctx, mut out, sup)?
             }
         }
-        .Unless { cond, elsif_branches, body, else_body, is_blank } => {
+        .Unless { cond, elsif_branches, body, else_body, is_blank, .. } => {
             budget_step(mut st.budget)?
             let sup = suppress_text || is_blank
             if !eval_truthy(cond, mut st, options, ctx)? {
@@ -1684,7 +1735,7 @@ priv fn eval_stmt(
                 }
             }
         }
-        .Case { target, blocks, is_blank } => {
+        .Case { target, blocks, is_blank, .. } => {
             budget_step(mut st.budget)?
             let sup = suppress_text || is_blank
             let tv = eval_expr(target, mut st, options, ctx)?
@@ -1729,19 +1780,19 @@ priv fn eval_stmt(
                 budget_check_output(st.budget, out.len())?
             }
         }
-        .For { var_name, collection, collection_name, limit, offset, reversed, body, else_body, is_blank } => {
+        .For { var_name, collection, collection_name, limit, offset, reversed, body, else_body, is_blank, .. } => {
             budget_step(mut st.budget)?
             eval_for_stmt(src, var_name, collection, collection_name, limit, offset, reversed, body, else_body, is_blank, mut st, options, mut ctx, mut out, suppress_text)?
         }
-        .TableRow { var_name, collection, cols, limit, offset, body } => {
+        .TableRow { var_name, collection, cols, limit, offset, body, .. } => {
             budget_step(mut st.budget)?
             eval_tablerow_stmt(src, var_name, collection, cols, limit, offset, body, mut st, options, mut ctx, mut out)?
         }
-        .Include { template_expr, with_expr, for_expr, alias, args } => {
+        .Include { template_expr, with_expr, for_expr, alias, args, .. } => {
             budget_step(mut st.budget)?
             eval_include_stmt(template_expr, with_expr, for_expr, alias, args, mut st, options, mut ctx, mut out)?
         }
-        .Render { template_name, with_expr, for_expr, alias, args } => {
+        .Render { template_name, with_expr, for_expr, alias, args, .. } => {
             budget_step(mut st.budget)?
             eval_render_stmt(template_name, with_expr, for_expr, alias, args, mut st, options, mut ctx, mut out)?
         }
@@ -1767,7 +1818,7 @@ priv fn eval_stmt(
             out.push_i64(cur)
             budget_check_output(st.budget, out.len())?
         }
-        .Cycle { group, items, unnamed_key } => {
+        .Cycle { group, items, unnamed_key, .. } => {
             budget_step(mut st.budget)?
             let key = match group {
                 .Some(ge) => {
@@ -2721,7 +2772,7 @@ priv fn load_owned_partial(name: str, with_ext: str, options: TemplateOptions, m
     let .Some((resolved_key, raw_src)) = src_opt else {
         fail render_err(.TemplateNotFound, "template '$name' not found")
     }
-    let parsed = parse_with(raw_src, options.parser_options)?
+    let parsed = parse_partial(raw_src, name, options.parser_options)?
     ctx.parsed_partials.insert(resolved_key, parsed.clone())
     .Parsed(move parsed)
 }
@@ -2819,7 +2870,7 @@ priv fn exec_include_template(
     match arg_items(move bound, false, st.budget)? {
         .One(arg) => {
             st.set_arg(var_name, move arg)
-            eval_stmts(tmpl.source, template_stmts(tmpl), mut st, options, mut ctx, mut out, false)?
+            eval_partial(tmpl, tmpl_name, mut st, options, mut ctx, mut out)?
         }
         .Each(items) => {
             for item in move items {
@@ -2829,7 +2880,7 @@ priv fn exec_include_template(
                     st.signal = .Normal
                 }
                 st.set_arg(var_name, move item)
-                eval_stmts(tmpl.source, template_stmts(tmpl), mut st, options, mut ctx, mut out, false)?
+                eval_partial(tmpl, tmpl_name, mut st, options, mut ctx, mut out)?
             }
         }
     }
@@ -2884,7 +2935,7 @@ priv fn eval_include_stmt(
             budget_check_output(st.budget, out.len())?
         }
         .Source(raw_s) => {
-            let parsed = parse_with(raw_s, options.parser_options)?
+            let parsed = parse_partial(raw_s, tmpl_name, options.parser_options)?
             exec_include_template(parsed, tmpl_name, with_expr, for_expr, alias, args, mut st, options, mut ctx, mut out)?
         }
         .Parsed(t) => {
@@ -3000,7 +3051,6 @@ priv fn exec_render_template(
                     }
                     sub.frames.push(ScopeFrame.empty(false))
                     sub.forloops.push(ForLoopFrame { idx: 0u64, total: b_len, var_name: "", collection_name: "", is_render_loop: true })
-                    let stmts = template_stmts(tmpl)
                     for i in 0..b_len {
                         budget_step(mut sub.budget)?
                         if i > 0u64 {
@@ -3011,7 +3061,7 @@ priv fn exec_render_template(
                         for a in evaled_args {
                             sub.set_arg(a.name, a.value.clone())
                         }
-                        eval_stmts(tmpl.source, stmts, mut sub, options, mut ctx, mut out, false)?
+                        eval_partial(tmpl, template_name, mut sub, options, mut ctx, mut out)?
                     }
                     st.budget = sub.budget
                     return
@@ -3037,7 +3087,6 @@ priv fn exec_render_template(
             }
             let sub = EvalState.isolated(st, tmpl_cont)
             sub.forloops.push(ForLoopFrame { idx: 0u64, total, var_name: "", collection_name: "", is_render_loop: true })
-            let stmts = template_stmts(tmpl)
             let i: u64 = 0
             for item in move items {
                 budget_step(mut sub.budget)?
@@ -3052,7 +3101,7 @@ priv fn exec_render_template(
                 if !(item is .Copy(.Nil | .Undefined)) {
                     sub.set_arg(var_name, move item)
                 }
-                eval_stmts(tmpl.source, stmts, mut sub, options, mut ctx, mut out, false)?
+                eval_partial(tmpl, template_name, mut sub, options, mut ctx, mut out)?
             }
             st.budget = sub.budget
         }
@@ -3064,7 +3113,7 @@ priv fn exec_render_template(
             if !(arg is .Copy(.Nil | .Undefined)) {
                 sub.set_arg(var_name, move arg)
             }
-            eval_stmts(tmpl.source, template_stmts(tmpl), mut sub, options, mut ctx, mut out, false)?
+            eval_partial(tmpl, template_name, mut sub, options, mut ctx, mut out)?
             st.budget = sub.budget
         }
     }
@@ -3113,7 +3162,7 @@ priv fn eval_render_stmt(
             }
         }
         .Source(raw_s) => {
-            let parsed = parse_with(raw_s, options.parser_options)?
+            let parsed = parse_partial(raw_s, template_name, options.parser_options)?
             exec_render_template(parsed, template_name, with_expr, for_expr, alias, args, mut st, options, mut ctx, mut out)?
         }
         .Parsed(t) => {

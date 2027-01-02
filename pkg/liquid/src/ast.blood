@@ -246,15 +246,18 @@ priv enum Stmt {
     TextSpan { start: u64, end: u64, is_blank: bool, adj: u8 },
     /// Comment / doc / no-op statement (`is_blank = false` for non-empty `{% doc %}`).
     NoOp { is_blank: bool },
-    Output(Expr),
-    Assign { name: str, value: Expr },
+    /// `at` is the byte offset of the tag in `Template.source`, here and in the other statements.
+    Output { at: u64, expr: Expr },
+    Assign { at: u64, name: str, value: Expr },
     Capture { name: str, body: Vec<Stmt> },
     If {
+        at: u64,
         branches: Vec<IfBranch>,
         else_body: Vec<Stmt>,
         is_blank: bool,
     },
     Unless {
+        at: u64,
         cond: Expr,
         elsif_branches: Vec<IfBranch>,
         body: Vec<Stmt>,
@@ -262,6 +265,7 @@ priv enum Stmt {
         is_blank: bool,
     },
     For {
+        at: u64,
         var_name: str,
         collection: Expr,
         collection_name: str,
@@ -273,6 +277,7 @@ priv enum Stmt {
         is_blank: bool,
     },
     TableRow {
+        at: u64,
         var_name: str,
         collection: Expr,
         cols: Option<Expr>,
@@ -281,6 +286,7 @@ priv enum Stmt {
         body: Vec<Stmt>,
     },
     Case {
+        at: u64,
         target: Expr,
         blocks: Vec<CaseBlock>,
         is_blank: bool,
@@ -289,6 +295,7 @@ priv enum Stmt {
         body: Vec<Stmt>,
     },
     Include {
+        at: u64,
         template_expr: Expr,
         with_expr: Option<Expr>,
         for_expr: Option<Expr>,
@@ -296,6 +303,7 @@ priv enum Stmt {
         args: Vec<NamedArg>,
     },
     Render {
+        at: u64,
         template_name: str,
         with_expr: Option<Expr>,
         for_expr: Option<Expr>,
@@ -307,6 +315,7 @@ priv enum Stmt {
     Increment(str),
     Decrement(str),
     Cycle {
+        at: u64,
         group: Option<Expr>,
         items: Vec<Expr>,
         /// Precomputed static key for unnamed cycles (shared if literal-only, unique site id otherwise).

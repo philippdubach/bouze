@@ -708,6 +708,8 @@ pub struct TemplateContext {
     priv data_index: Map<str, u64>,
     /// Values captured by `{% capture %}` tags during the most recent render (cleared on each render).
     pub captured: Vec<Entry>,
+    /// Warnings of custom tags during the most recent render (see `TemplateContext.warn`).
+    pub warnings: Vec<Error> = [],
     /// Render-wide ambient key-value store (matching Fluid's `AmbientValues`; shared across `{% render %}` isolation).
     pub ambient: Vec<Entry> = [],
     /// Optional per-render partial sources (checked after `TemplateOptions.parsed_partials` and `partials`).
@@ -744,6 +746,7 @@ pub fn TemplateContext.new() -> TemplateContext {
         data: [],
         data_index: Map.new(),
         captured: [],
+        warnings: [],
         ambient: [],
         partials: Map.new(),
         parsed_partials: Map.new(),
@@ -972,6 +975,12 @@ pub fn TemplateContext.tag_span(ctx: TemplateContext) -> SourceSpan {
     } else {
         SourceSpan { offset: 0u64, length: 0u64, line: 0u64, col: 0u64 }
     }
+}
+
+/// Add a warning at the position of the currently executing custom tag.
+pub fn TemplateContext.warn(mut ctx: TemplateContext, message: str) {
+    let span = ctx.tag_span()
+    ctx.warnings.push(Error.at(.Render, message, span.line, span.col))
 }
 
 /// Text on the same line preceding the currently executing custom tag's `{%` (for Markdown container indentation).

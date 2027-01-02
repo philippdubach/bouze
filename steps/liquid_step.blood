@@ -236,12 +236,12 @@ test "strict stops the build for an undefined variable and not for a missing pro
         opts.source_dir = root.clone()
         opts.quiet = true
         for (strict, body, expected) in [
-            ("true", "{{ titel }}", "error: liquid: /index.md: undefined variable 'titel'"),
-            ("true", "{{ titel.size }}", "error: liquid: /index.md: undefined variable 'titel'"),
-            ("true", "{% include 'text.html' %}", "error: liquid: /index.md: undefined variable 'titel'"),
-            ("true", "{% include_markdown 'part.md' %}", "error: liquid: /index.md: undefined variable 'text'"),
-            ("true", "{% note titel %}", "error: liquid: /index.md: undefined variable 'titel'"),
-            ("true", "{{ collection.all }}", "error: liquid: /index.md: undefined variable 'collection'"),
+            ("true", "{{ titel }}", "error: liquid: /index.md: line 1, col 1: undefined variable 'titel'"),
+            ("true", "{{ titel.size }}", "error: liquid: /index.md: line 1, col 1: undefined variable 'titel'"),
+            ("true", "{% include 'text.html' %}", "error: liquid: /index.md: 'text.html': line 1, col 16: undefined variable 'titel'"),
+            ("true", "{% include_markdown 'part.md' %}", "error: liquid: /index.md: line 1, col 1: undefined variable 'text'"),
+            ("true", "{% note titel %}", "error: liquid: /index.md: line 1, col 1: undefined variable 'titel'"),
+            ("true", "{{ collection.all }}", "error: liquid: /index.md: line 1, col 1: undefined variable 'collection'"),
             ("true", "{% note %}{% include_markdown 'part.md', text: title %}", "()A"),
             ("true", "{{ title }}{{ page.titel }}{{ site.url }}{{ none }}{{ none.x }}{{ collections.blog }}{{ title.x }}{{ collections.all | size }}", "A1"),
             ("true", "```\n{{ titel }}\n```\n{% raw %}{{ titel }}{% endraw %}", "```\n{{ titel }}\n```\n{{ titel }}"),

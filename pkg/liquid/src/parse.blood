@@ -67,12 +67,13 @@ priv fn is_span_blank(raw: [u8], start: u64, end: u64) -> bool {
     true
 }
 
+/// Move a position from the byte offset `from` to the byte offset `to`. Columns count characters.
 priv fn advance_lc(raw: [u8], from: u64, to: u64, mut line: u64, mut col: u64) {
     for k in from..to {
         if raw[k] == '\n' {
             line = line + 1
             col = 1
-        } else {
+        } else if raw[k] & 0xC0 != 0x80 {
             col = col + 1
         }
     }
@@ -388,7 +389,7 @@ priv fn tokenize_template(src: str, opts: ParserOptions) -> Vec<RawToken> fails 
         if raw[i] == '\n' {
             line = line + 1
             col = 1
-        } else {
+        } else if raw[i] & 0xC0 != 0x80 {
             col = col + 1
         }
         i = i + 1
@@ -419,7 +420,10 @@ priv fn tokenize_liquid_block(src: str, start: u64, end: u64, base_span: SourceS
     let raw: [u8] = src
     let tokens: Vec<RawToken> = []
     let i = start
+    // Byte offset `at` has the position (`line`, `col`)
+    let at = base_span.offset
     let line = base_span.line
+    let col = base_span.col
     let comment_depth: u64 = 0
     let in_doc = false
     let doc_has_text = false
@@ -452,7 +456,9 @@ priv fn tokenize_liquid_block(src: str, start: u64, end: u64, base_span: SourceS
                 rest_s = next_rs
                 rest_e = next_re
             }
-            let span = SourceSpan { offset: cur_s, length: e - cur_s, line, col: 1u64 }
+            advance_lc(raw, at, cur_s, mut line, mut col)
+            at = cur_s
+            let span = SourceSpan { offset: cur_s, length: e - cur_s, line, col }
             if in_doc {
                 if tname == "enddoc" {
                     in_doc = false
@@ -473,7 +479,7 @@ priv fn tokenize_liquid_block(src: str, start: u64, end: u64, base_span: SourceS
                 tokens.push(.Comment { span, is_blank: true })
             } else if tname == "doc" {
                 if rest_s < rest_e {
-                    fail parse_err("doc tag does not accept arguments", line, 1u64)
+                    fail parse_err("doc tag does not accept arguments", line, col)
                 }
                 in_doc = true
                 doc_has_text = false
@@ -484,7 +490,6 @@ priv fn tokenize_liquid_block(src: str, start: u64, end: u64, base_span: SourceS
                 tokens.push(.Tag { body_start: cur_s, body_end: e, span, from_liquid: true })
             }
         }
-        line = line + 1
     }
 
     if in_doc {
@@ -637,10 +642,10 @@ priv fn parse_block(
                 while bs < be && is_ws_byte(raw[bs]) { bs = bs + 1 }
                 while be > bs && is_ws_byte(raw[be - 1]) { be = be - 1 }
                 if bs >= be {
-                    stmts.push(.Output(.LitNil))
+                    stmts.push(.Output { at: span.offset, expr: .LitNil })
                 } else {
                     let expr = parse_output_expr(src[bs..be], span.line, span.col, opts, depth)?
-                    stmts.push(.Output(move expr))
+                    stmts.push(.Output { at: span.offset, expr: move expr })
                 }
             }
             .Tag { body_start, body_end, span, from_liquid } => {
@@ -674,15 +679,15 @@ priv fn parse_block(
                 }
                 match tag {
                     "assign" => {
-                        let st = parse_assign_stmt(rest, span.line, span.col, opts, depth + 1)?
+                        let st = parse_assign_stmt(rest, span, opts, depth + 1)?
                         stmts.push(move st)
                     }
                     "echo" => {
                         if rest.is_empty() {
-                            stmts.push(.Output(.LitNil))
+                            stmts.push(.Output { at: span.offset, expr: .LitNil })
                         } else {
                             let expr = parse_output_expr(rest, span.line, span.col, opts, depth + 1)?
-                            stmts.push(.Output(move expr))
+                            stmts.push(.Output { at: span.offset, expr: move expr })
                         }
                     }
                     "capture" => {
@@ -739,7 +744,7 @@ priv fn parse_block(
                                 }
                             }
                         }
-                        stmts.push(.If { branches: move branches, else_body: move else_body, is_blank })
+                        stmts.push(.If { at: span.offset, branches: move branches, else_body: move else_body, is_blank })
                     }
                     "unless" => {
                         let cond = parse_cond_expr(rest, span.line, span.col, opts, depth + 1)?
@@ -781,6 +786,7 @@ priv fn parse_block(
                             }
                         }
                         stmts.push(.Unless {
+                            at: span.offset,
                             cond: move cond,
                             elsif_branches: move elsif_branches,
                             body: move b0,
@@ -806,6 +812,7 @@ priv fn parse_block(
                         pos = pos + 1
                         let is_blank = stmts_are_blank(b0) && stmts_are_blank(else_body)
                         stmts.push(.For {
+                            at: span.offset,
                             var_name,
                             collection: move collection,
                             collection_name,
@@ -826,6 +833,7 @@ priv fn parse_block(
                         }
                         pos = pos + 1
                         stmts.push(.TableRow {
+                            at: span.offset,
                             var_name,
                             collection: move collection,
                             cols: move cols,
@@ -876,7 +884,7 @@ priv fn parse_block(
                                 }
                             }
                         }
-                        stmts.push(.Case { target: move target, blocks: move blocks, is_blank })
+                        stmts.push(.Case { at: span.offset, target: move target, blocks: move blocks, is_blank })
                     }
                     "ifchanged" => {
                         let (b0, stop) = parse_block(src, tokens, mut pos, ["endifchanged"], opts, depth + 1, mut cycle_counter, mut locations)?
@@ -887,11 +895,11 @@ priv fn parse_block(
                         stmts.push(.IfChanged { body: move b0 })
                     }
                     "include" => {
-                        let st = parse_include_stmt(rest, span.line, span.col, opts, depth + 1)?
+                        let st = parse_include_stmt(rest, span, opts, depth + 1)?
                         stmts.push(move st)
                     }
                     "render" => {
-                        let st = parse_render_stmt(rest, span.line, span.col, opts, depth + 1)?
+                        let st = parse_render_stmt(rest, span, opts, depth + 1)?
                         stmts.push(move st)
                     }
                     "break" => stmts.push(.Break)
@@ -906,7 +914,7 @@ priv fn parse_block(
                     }
                     "cycle" => {
                         cycle_counter = cycle_counter + 1
-                        let st = parse_cycle_stmt(rest, span.line, span.col, opts, depth + 1, cycle_counter)?
+                        let st = parse_cycle_stmt(rest, span, opts, depth + 1, cycle_counter)?
                         stmts.push(move st)
                     }
                     "" => {
@@ -1462,7 +1470,8 @@ priv fn parse_var_name_only(rest: str, tag: str, line: u64, col: u64, opts: Pars
     vname.clone()
 }
 
-priv fn parse_assign_stmt(rest: str, line: u64, col: u64, opts: ParserOptions, depth: u64) -> Stmt fails { Error } {
+priv fn parse_assign_stmt(rest: str, span: SourceSpan, opts: ParserOptions, depth: u64) -> Stmt fails { Error } {
+    let (line, col) = (span.line, span.col)
     let (name, end_pos) = scan_var_signature(rest, line, col, "assign")?
     let raw: [u8] = rest
     let i = end_pos
@@ -1478,7 +1487,7 @@ priv fn parse_assign_stmt(rest: str, line: u64, col: u64, opts: ParserOptions, d
     if !(toks[p].tok is .Eof) {
         fail parse_err("unexpected trailing token in assign statement", line, col)
     }
-    .Assign { name, value: move val }
+    .Assign { at: span.offset, name, value: move val }
 }
 
 priv fn parse_term_only(rest: str, tag: str, line: u64, col: u64, opts: ParserOptions, depth: u64) -> Expr fails { Error } {
@@ -1622,12 +1631,14 @@ priv fn parse_when_values(rest: str, line: u64, col: u64, opts: ParserOptions, d
     vals
 }
 
-priv fn parse_include_stmt(rest: str, line: u64, col: u64, opts: ParserOptions, depth: u64) -> Stmt fails { Error } {
+priv fn parse_include_stmt(rest: str, span: SourceSpan, opts: ParserOptions, depth: u64) -> Stmt fails { Error } {
+    let (line, col) = (span.line, span.col)
     let toks = lex_expr(rest, line, col, opts)?
     let p: u64 = 0
     let tmpl_expr = parse_primary(toks, mut p, line, col, opts, depth, false)?
     let (with_expr, for_expr, alias, args) = parse_partial_params(toks, mut p, line, col, opts, depth)?
     .Include {
+        at: span.offset,
         template_expr: move tmpl_expr,
         with_expr: move with_expr,
         for_expr: move for_expr,
@@ -1636,7 +1647,8 @@ priv fn parse_include_stmt(rest: str, line: u64, col: u64, opts: ParserOptions, 
     }
 }
 
-priv fn parse_render_stmt(rest: str, line: u64, col: u64, opts: ParserOptions, depth: u64) -> Stmt fails { Error } {
+priv fn parse_render_stmt(rest: str, span: SourceSpan, opts: ParserOptions, depth: u64) -> Stmt fails { Error } {
+    let (line, col) = (span.line, span.col)
     let toks = lex_expr(rest, line, col, opts)?
     let p: u64 = 0
     let .StrLit(tname) = toks[p].tok else {
@@ -1646,6 +1658,7 @@ priv fn parse_render_stmt(rest: str, line: u64, col: u64, opts: ParserOptions, d
     p = p + 1
     let (with_expr, for_expr, alias, args) = parse_partial_params(toks, mut p, line, col, opts, depth)?
     .Render {
+        at: span.offset,
         template_name,
         with_expr: move with_expr,
         for_expr: move for_expr,
@@ -1708,12 +1721,12 @@ priv fn parse_partial_params(
 
 priv fn parse_cycle_stmt(
     rest: str,
-    line: u64,
-    col: u64,
+    span: SourceSpan,
     opts: ParserOptions,
     depth: u64,
     site_id: u64,
 ) -> Stmt fails { Error } {
+    let (line, col) = (span.line, span.col)
     let toks = lex_expr(rest, line, col, opts)?
     let p: u64 = 0
     if toks[p].tok is .Eof {
@@ -1786,7 +1799,7 @@ priv fn parse_cycle_stmt(
             unnamed_key = "cycle_site_$site_id"
         }
     }
-    .Cycle { group: move group, items: move items, unnamed_key }
+    .Cycle { at: span.offset, group: move group, items: move items, unnamed_key }
 }
 
 priv fn lookup_custom_tag(opts: ParserOptions, name: str) -> Option<CustomTagDef> {

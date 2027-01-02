@@ -19,15 +19,19 @@ pub enum ErrorKind {
 pub struct Error {
     pub kind: ErrorKind,
     pub message: str,
+    /// Line in the template or in `partial`. The value 0 means that the position is not known.
     pub line: u64,
     pub col: u64,
+    /// Name of the partial that contains the error, or an empty string for the rendered template.
+    pub partial: str = "",
 }
 
 pub fn Error.format(e: Error) -> str {
+    let partial = if e.partial.is_empty() { "" } else { "'${e.partial}': " }
     if e.line > 0 {
-        "line ${e.line}, col ${e.col}: ${e.message}"
+        "${partial}line ${e.line}, col ${e.col}: ${e.message}"
     } else {
-        e.message.clone()
+        "$partial${e.message}"
     }
 }
 

@@ -1146,16 +1146,16 @@ test "fluid: a missing property of a host value is an undefined variable" {
     let vars = host_vars()
     let strict = host_options()?
     strict.strict_variables = true
-    for (src, name) in [
-        ("{% assign pkg = pkgs[key] %}{{ pkg.gone }}", "gone"),
-        ("{% assign pkg = pkgs[key] %}{{ pkg['gone'] }}", "gone"),
-        ("{{ pkgs[key].gone }}", "gone"),
-        ("{% assign pkg = pkgs.core.gone %}", "pkgs"),
+    for (src, want) in [
+        ("{% assign pkg = pkgs[key] %}{{ pkg.gone }}", "line 1, col 29: Undefined variable 'gone'"),
+        ("{% assign pkg = pkgs[key] %}{{ pkg['gone'] }}", "line 1, col 29: Undefined variable 'gone'"),
+        ("{{ pkgs[key].gone }}", "line 1, col 1: Undefined variable 'gone'"),
+        ("{% assign pkg = pkgs.core.gone %}", "line 1, col 1: Undefined variable 'pkgs'"),
     ] {
         let r = try { render_on_host(src, vars, false, strict)? }
         assert r is .Err(_)
         if r is .Err(e) {
-            assert e.format() == "Undefined variable '$name'"
+            assert e.format() == want
         }
     }
     let ctx = TemplateContext.new()
@@ -1999,6 +1999,10 @@ priv layer SpanAndArrayTags: Tags {
                 out.push_str("$src|w=$widths|f=$fmts|ah=$hidden")
                 .Some(.Normal)
             }
+            "warn" => {
+                ctx.warn(if arg.as_value() is .Some(v) { v.to_liquid_str() } else { "" })
+                .Some(.Normal)
+            }
             _ => .None
         }
     }
@@ -2049,9 +2053,9 @@ test "fluid: strict_root_variables reports an undefined variable and not a missi
         "{% assign x = gone %}", "{% assign x = gone.name %}", "{% capture x %}{{ gone }}{% endcapture %}", "{% render 'auto', auto: gone %}",
     ] {
         let host = try { render_on_host(src, vars, false, o)? }
-        assert host is .Err(e) && e.format() == "undefined variable 'gone'"
+        assert host is .Err(e) && e.message == "undefined variable 'gone'"
         let data = try { render_with_options(parse(src)?, o, mut TemplateContext.from_object(vars.clone()))? }
-        assert data is .Err(e) && e.format() == "undefined variable 'gone'"
+        assert data is .Err(e) && e.message == "undefined variable 'gone'"
     }
     for (src, want) in [
         ("{{ pkgs.gone }}{{ pkgs.gone.name }}{{ pkgs['gone'] }}{{ pkgs.core.types[9].name }}{{ key.gone }}", ""),
@@ -2064,8 +2068,70 @@ test "fluid: strict_root_variables reports an undefined variable and not a missi
     }
     // A partial of `render` does not see the variables of the page
     let isolated = try { render_on_host("{% render 'auto' %}", vars, false, o)? }
-    assert isolated is .Err(e) && e.format() == "undefined variable 'auto'"
+    assert isolated is .Err(e) && e.message == "undefined variable 'auto'"
     let ctx = TemplateContext.new()
     ctx.strict_root_variables = .Some(false)
     assert render_with_options(parse("{{ gone }}x")?, o, mut ctx)? == "x"
+}
+
+test "an error has the position of its tag and the name of its partial" {
+    let p_opts = ParserOptions.default().with_liquid_tag(true)
+    let opts = TemplateOptions.default().with_parser_options(p_opts)
+    opts.strict_variables = true
+    let undefined = "Undefined variable 'x'"
+    let cases: Vec<(str, str)> = [
+        ("{% if true %}\n\n  {{ x }}{% endif %}", "line 3, col 3: $undefined"),
+        ("{% capture a %}\r\n{{ 1 | divided_by: 0 }}{% endcapture %}", "line 2, col 1: divided by 0"),
+        ("\n{% include 'none' %}", "line 2, col 1: template 'none' not found"),
+        ("\n{% include 'eval' %}", "'eval': line 2, col 1: $undefined"),
+        ("\n{% render 'eval' %}", "'eval': line 2, col 1: $undefined"),
+        ("\n{% render 'eval' for (1..2) %}", "'eval': line 2, col 1: $undefined"),
+        ("{% include 'nested' %}", "'eval': line 2, col 1: $undefined"),
+        ("{% include 'missing' %}", "'missing': line 3, col 2: template 'none' not found"),
+        ("\n{% include 'parse' %}", "'parse': line 2, col 3: expected condition expression"),
+        ("\n{% render 'parse' %}", "'parse': line 2, col 3: expected condition expression"),
+        ("é\n😀 é{% nothing %}", "line 2, col 4: unknown Liquid tag 'nothing'"),
+        ("1\n{% liquid\n\n  assign a = 1\n  nothing\n%}", "line 5, col 3: unknown Liquid tag 'nothing'"),
+        ("1\n{% liquid\r\n  assign a = 1\r\n  echo x\r\n%}", "line 4, col 3: $undefined"),
+    ]
+    for tag in [
+        "{{ x }}", "{% echo x %}", "{% assign a = x %}", "{% if x %}{% endif %}", "{% unless x %}{% endunless %}",
+        "{% case x %}{% endcase %}", "{% for i in x %}{% endfor %}", "{% tablerow i in x %}{% endtablerow %}",
+        "{% cycle x %}", "{% include x %}", "{% include 'eval', a: x %}", "{% render 'eval', a: x %}",
+    ] {
+        cases.push(("1\n é$tag", "line 2, col 3: $undefined"))
+    }
+    for (src, want) in cases {
+        let ctx = TemplateContext.new()
+        ctx.add_partial("eval", "\n{{ x }}")
+        ctx.add_partial("nested", "1\n2\n{% include 'eval' %}")
+        ctx.add_partial("missing", "1\n2\n {% include 'none' %}")
+        ctx.add_partial("parse", "1\né {% if %}{% endif %}")
+        let found = match try { render_with_options(parse_with(src, p_opts)?, opts, mut ctx)? } {
+            .Ok(out) => out
+            .Err(e) => e.format()
+        }
+        std.r#test.assert_eq_str(src, found, want)
+    }
+}
+
+test "a warning has the position of its tag and the name of its partial" {
+    let p_opts = ParserOptions.default().with_expression_tag("warn")
+    let opts = TemplateOptions.default().with_parser_options(p_opts)
+    let tmpl = parse_with("{% warn 1 %}\n {% include 'a' %}{% render 'a' %} {% warn 3 %}", p_opts)?
+    let ctx = TemplateContext.new()
+    ctx.add_partial("a", "\r\né{% warn 2 %}")
+    for _ in 0..2 {
+        provide { DefaultHost } {
+            provide { SpanAndArrayTags } {
+                let _ = render_with_host(tmpl, opts, mut ctx)?
+            }
+        }
+        let found: Vec<str> = []
+        for w in ctx.warnings {
+            found.push(w.format())
+        }
+        let want = "line 1, col 1: 1; 'a': line 2, col 2: 2; 'a': line 2, col 2: 2; line 2, col 36: 3"
+        std.r#test.assert_eq_str("warnings", std.text.join(found, "; "), want)
+    }
 }
