@@ -344,7 +344,7 @@ let out = provide { liquid.DefaultHost } {
 
 | Service | Purpose |
 | --- | --- |
-| `Resolver` | Custom variable/property-path lookup (`resolve_var(root, props)`), direct variable-filter fast paths (`apply_var_filter`), and addresses of host values (`locate`), so that `assign` does not copy a list or an object. |
+| `Resolver` | Custom variable/property-path lookup (`resolve_var(root, props)`), direct variable-filter fast paths (`apply_var_filter`), and addresses of host values (`locate`, `locate_key`, `kind_at`, and `value_at`), so that `assign` does not copy a list or an object. |
 | `Filters` | Custom/override filter dispatch (`apply_filter`). |
 | `Tags` | Custom/override simple and block tag dispatch (`render_tag`, `begin_block`, `end_block`). |
 | `TemplateLoader` | External partial loader (`load_template`) returning `.PlainText(str)`, `.Source(str)`, or `.Parsed(Template)`. |

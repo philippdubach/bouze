@@ -1113,6 +1113,10 @@ test "fluid: assign, for, if, include, and render do not copy a list or an objec
     assert render_on_host(items, vars, true, o)? == "Axy<Aone>23B<Btwo>03Cz<Cthree>13"
     let filters = "{% assign types = pkgs.core.types %}{{ types | size }}{{ types | size | plus: 1 }}{{ pkgs[key] | size }}{% assign t = types | last %}{{ t }}{{ types[0].tags | first }}"
     assert render_on_host(filters, vars, true, o)? == "342<copy>x"
+    // Other filters use a copy of the list
+    for filter in ["sort: 'name'", "reverse", "uniq"] {
+        assert render_on_host("{% assign types = pkgs.core.types %}{{ types | $filter }}", vars, true, o)? == "<copy>"
+    }
 }
 
 test "fluid: a custom filter has priority over `size`, `first`, and `last` of a host list" {
@@ -1142,11 +1146,16 @@ test "fluid: a missing property of a host value is an undefined variable" {
     let vars = host_vars()
     let strict = host_options()?
     strict.strict_variables = true
-    for src in ["{% assign pkg = pkgs[key] %}{{ pkg.gone }}", "{% assign pkg = pkgs[key] %}{{ pkg['gone'] }}", "{{ pkgs[key].gone }}", "{% assign pkg = pkgs.core.gone %}"] {
+    for (src, name) in [
+        ("{% assign pkg = pkgs[key] %}{{ pkg.gone }}", "gone"),
+        ("{% assign pkg = pkgs[key] %}{{ pkg['gone'] }}", "gone"),
+        ("{{ pkgs[key].gone }}", "gone"),
+        ("{% assign pkg = pkgs.core.gone %}", "pkgs"),
+    ] {
         let r = try { render_on_host(src, vars, false, strict)? }
         assert r is .Err(_)
         if r is .Err(e) {
-            assert e.format().contains("Undefined variable 'gone'") || src.contains("core.gone")
+            assert e.format() == "Undefined variable '$name'"
         }
     }
     let ctx = TemplateContext.new()
