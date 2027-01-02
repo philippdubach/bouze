@@ -903,7 +903,7 @@ priv fn preprocess_footnote_refs(line: str, mut placeholders: Vec<str>, mut foot
 priv struct Footnotes {
     /// Label and Markdown text of each note.
     pub defs: Vec<(str, str)>,
-    /// Label of each reference, in the order of the text.
+    /// Label of each reference. A reference in code has no mark in the HTML, so it gets no number.
     pub refs: Vec<str>,
 }
 
@@ -925,23 +925,6 @@ priv fn write_footnotes(html: str, footnotes: Footnotes) -> str {
     // Number the notes and write the references
     let order: Vec<u64> = []
     let seen: Map<str, (u64, u64)> = Map.new()
-    let ref_html: Vec<str> = Vec.with_capacity(footnotes.refs.len())
-    for label in footnotes.refs {
-        let (number, count) = if seen.lookup(label) is .Some(s) {
-            (s.0, s.1 + 1)
-        } else if def_of.lookup(label) is .Some(d) {
-            order.push(d)
-            (order.len(), 1u64)
-        } else {
-            (0u64, 1u64)
-        }
-        seen.insert(label.clone(), (number, count))
-        let enc = html_encode(label)
-        let id = if count == 1 { enc.clone() } else { "$enc:$count" }
-        let text = if number == 0 { enc.clone() } else { "$number" }
-        ref_html.push("<sup id=\"fnref:$id\"><a href=\"#fn:$enc\" class=\"footnote-ref\">$text</a></sup>")
-    }
-
     let out = std.bytes.Bytes.with_capacity(html.len() + 256)
     let copied: u64 = 0
     let i: u64 = 0
@@ -949,9 +932,23 @@ priv fn write_footnotes(html: str, footnotes: Footnotes) -> str {
         let mark: Option<u64> = try { html.find_from("<!--DZMD_FN_", i)? }
         let .Some(m) = mark else { break }
         i = m + 12
-        if parse_placeholder_idx(html, i) is .Some((idx, after)) && idx < ref_html.len() && eq_bytes_at(html, after, "-->") {
+        if parse_placeholder_idx(html, i) is .Some((idx, after)) && idx < footnotes.refs.len() && eq_bytes_at(html, after, "-->") {
+            let label = footnotes.refs[idx]
+            // The number of the note, and the references to it before this one
+            let (number, count) = if seen.lookup(label) is .Some(s) {
+                (s.0, s.1 + 1)
+            } else if def_of.lookup(label) is .Some(d) {
+                order.push(d)
+                (order.len(), 0u64)
+            } else {
+                (0u64, 0u64)
+            }
+            seen.insert(label.clone(), (number, count))
+            let enc = html_encode(label)
+            let nth = if count == 0 { "" } else { "$count" }
+            let text = if number == 0 { enc.clone() } else { "$number" }
             out.push_str(html[copied..m])
-            out.push_str(ref_html[idx])
+            out.push_str("<sup id=\"fnref$nth:$enc\"><a href=\"#fn:$enc\" class=\"footnote-ref\">$text</a></sup>")
             i = after + 3
             copied = i
         }
