@@ -38,7 +38,7 @@ pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Fs, std.sys
             std.sys.IoError { .. } => fail err("cannot read workflow file '$wf_path'")
             std.Malformed { .. } => fail err("workflow file '$wf_path' is not valid UTF-8")
         }
-        load_workflow_yaml(yaml_text, wf_path)?
+        load_workflow_yaml(yaml_text, std.path.normalize(wf_path))?
     } else {
         let s = SiteOptions.default()
         LoadedWorkflow {
@@ -192,7 +192,8 @@ pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Fs, std.sys
     // 4. Topological order + downstream consumer reference counts (separately for files and scopes)
     // so intermediate step buffers and ScopeSets are moved/borrowed directly and freed promptly.
     let wf = loaded.workflow
-    let order = topo_sort_steps(wf)?
+    let key_path: Vec<str> = []
+    let order = topo_sort_steps(wf, mut key_path)?
     let n = wf.steps.len()
 
     let step_files: Vec<Vec<VirtualFile>> = []

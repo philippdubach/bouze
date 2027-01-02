@@ -227,11 +227,13 @@ Run `bouze --print-workflow` to print the exact resolved workflow YAML for your 
 
 ## Validation errors
 
-Bouze validates the workflow before reading site files and exits with code `1` on invalid configuration. Each message starts with the path of the workflow file:
+Bouze validates the workflow before reading site files and exits with code `1` on invalid configuration. Each message starts with the file. If the error is in a key, the line and the column of the key follow:
 
 ```text
-error: ./bouze.yml: unknown option 'skpi' for step 'search'; did you mean 'skip'?
+error: bouze.yml(6,7): unknown option 'skpi' for step 'search'; did you mean 'skip'?
 ```
+
+If a name in `uses` or `needs` is incorrect, the position is that of the step name. For a key from a merge (`<<`), or with an escape such as `\x62`, the message shows the position of the key above it. A top-level key of this kind has no position.
 
 The message about an unknown name gives the nearest correct name. If no name is near, it gives all names that have an effect.
 
@@ -246,7 +248,7 @@ The message about an unknown name gives the nearest correct name. If no name is 
 | `invalid step name '<name>'` | Step name does not match `[a-z][a-z0-9-]*` or exceeds 64 characters. |
 | `duplicate step name '<name>'` | Two steps share the same name. |
 | `step '<name>' must specify 'uses' or 'run'` | Step definition omits `uses`. |
-| `unknown built-in step '<uses>'` | Unrecognized step ID in `uses:`. |
+| `unknown built-in step '<uses>' in step '<name>'` | Unrecognized step ID in `uses:`. |
 | `unknown field '<field>' in step '<name>'` | Unrecognized field inside a step mapping. |
 | `field '<field>' in step '<name>' is only valid with 'run'` | A step with `uses` has a field that describes a command: `tool`, `mode`, `outputs`, `sources`, `version`, `env`, `cwd`, `timeout`, `stderr`, or `shell`. |
 | `unknown option '<option>' for step '<name>'` | The step in `uses` does not have this option in `with`. |
@@ -254,7 +256,7 @@ The message about an unknown name gives the nearest correct name. If no name is 
 | `step '<name>' needs unknown step '<dep>'` | A `needs` entry references a step name that is not defined. |
 | `step '<name>' cannot depend on itself` | Self-dependency in `needs`. |
 | `step '<name>' has no 'needs' and no 'inputs', so nothing enters it` | Step definition omits `needs` and `inputs`. This error can also occur if a step in its `needs` is disabled. |
-| `workflow contains a dependency cycle` | Cyclic `needs` edges among steps. |
+| `steps form a cycle: <name> -> <name> -> <name>` | Cyclic `needs` edges among steps. Each step needs the step after the arrow. |
 
 Bouze removes disabled steps before it checks the names in `uses`, `with`, and `needs`.
 
@@ -263,7 +265,7 @@ Bouze removes disabled steps before it checks the names in `uses`, `with`, and `
 Douze can build a site with the same file. Bouze knows the settings and the Markdown extensions of Douze, and the options of each step that both programs have. A name that has no effect in Bouze gives a warning, and the build continues:
 
 ```text
-warn: ./bouze.yml: key 'theme' in 'site' is not supported and has no effect
+warn: bouze.yml: key 'theme' in 'site' is not supported and has no effect
 ```
 
 There is no warning for an empty value, for a value that asks for what Bouze always does, such as `links: true` in `markdown`, and for a step with `enabled: false`. `--quiet` hides the warnings.

@@ -213,18 +213,22 @@ priv fn read_extensions(value: Node, place: str, mut warnings: Vec<str>) -> Vec<
 }
 
 /// Load and validate a `bouze.yml` (or `douze.yml`) workflow document. Each message starts with the name of the file.
-pub fn load_workflow_yaml(text: str, source_file: str) -> LoadedWorkflow fails { BouzeError } {
+pub fn load_workflow_yaml(raw: str, source_file: str) -> LoadedWorkflow fails { BouzeError } {
+    let text = without_bom(raw)
     let root = try { parse_yaml(text)? } catch {
         e => fail err(e.in_file(source_file))
     }
-    let loaded = try { read_workflow(root, source_file)? } catch {
-        e => fail err("$source_file: ${e.msg}")
+    let key_path: Vec<str> = []
+    let loaded = try { read_workflow(root, source_file, mut key_path)? } catch {
+        e => fail err(yaml_key_error(text, key_path, e.msg).in_file(source_file))
     }
     loaded.warnings = ["$source_file: $w" for w in loaded.warnings]
     loaded
 }
 
-priv fn read_workflow(root: Node, source_file: str) -> LoadedWorkflow fails { BouzeError } {
+/// Read a workflow document. `key_path` has the keys from the root to the key that Bouze reads. If the function fails,
+/// this is the key with the error.
+priv fn read_workflow(root: Node, source_file: str, mut key_path: Vec<str>) -> LoadedWorkflow fails { BouzeError } {
     let site = SiteOptions.default()
     let md_opts = MarkdownOptions.default()
     let steps: Vec<StepDefinition> = []
@@ -237,17 +241,19 @@ priv fn read_workflow(root: Node, source_file: str) -> LoadedWorkflow fails { Bo
             return LoadedWorkflow { site, markdown: md_opts, workflow: wf, warnings: [] }
         }
         .Obj(entries) => {
-            section_keys("").check_all(entries, "top-level key", "", mut warnings)?
+            section_keys("").check_all(entries, "top-level key", "", mut key_path, mut warnings)?
             for e in entries {
+                key_path.push(e.key.clone())
                 match e.key {
-                    "site" => parse_site_section(e.value, mut site, mut warnings)?
-                    "markdown" => parse_markdown_section(e.value, mut md_opts, mut warnings)?
+                    "site" => parse_site_section(e.value, mut site, mut key_path, mut warnings)?
+                    "markdown" => parse_markdown_section(e.value, mut md_opts, mut key_path, mut warnings)?
                     "steps" => {
                         has_steps = true
-                        parse_steps_section(e.value, mut steps, mut warnings)?
+                        parse_steps_section(e.value, mut steps, mut key_path, mut warnings)?
                     }
                     _ => {}
                 }
+                let _ = key_path.try_pop()
             }
         }
         _ => fail err("workflow file must be a YAML mapping")
@@ -260,7 +266,7 @@ priv fn read_workflow(root: Node, source_file: str) -> LoadedWorkflow fails { Bo
         default_workflow(site)
     }
     // Validate DAG
-    let _ = topo_sort_steps(wf)?
+    let _ = topo_sort_steps(wf, mut key_path)?
     LoadedWorkflow { site, markdown: md_opts, workflow: wf, warnings }
 }
 
@@ -328,10 +334,15 @@ priv fn is_workflow_steps_excerpt(root: Node) -> bool {
 /// Validate a `bouze.yml` / `douze.yml` documentation snippet (schema only, no DAG `needs` check,
 /// and bare `steps:` excerpts are accepted as the content of `steps:`, matching Douze `WorkflowSnippet`).
 /// A name that has no effect in Bouze is correct in a snippet.
-pub fn validate_workflow_snippet(text: str) fails { BouzeError } {
-    let root = try { parse_yaml(text)? } catch {
-        e => fail err("line ${e.line}, col ${e.col}: ${e.msg}")
+pub fn validate_workflow_snippet(text: str) fails { TextError } {
+    let root = parse_yaml(text)?
+    let key_path: Vec<str> = []
+    try { check_workflow_snippet(root, mut key_path)? } catch {
+        e => fail yaml_key_error(text, key_path, e.msg)
     }
+}
+
+priv fn check_workflow_snippet(root: Node, mut key_path: Vec<str>) fails { BouzeError } {
     let site = SiteOptions.default()
     let md_opts = MarkdownOptions.default()
     let steps: Vec<StepDefinition> = []
@@ -341,29 +352,32 @@ pub fn validate_workflow_snippet(text: str) fails { BouzeError } {
         .Null => return ()
         .Obj(entries) => {
             if is_workflow_steps_excerpt(root) {
-                parse_steps_section(root, mut steps, mut warnings)?
+                parse_steps_section(root, mut steps, mut key_path, mut warnings)?
                 return ()
             }
-            section_keys("").check_all(entries, "top-level key", "", mut warnings)?
+            section_keys("").check_all(entries, "top-level key", "", mut key_path, mut warnings)?
             for e in entries {
+                key_path.push(e.key.clone())
                 match e.key {
-                    "site" => parse_site_section(e.value, mut site, mut warnings)?
-                    "markdown" => parse_markdown_section(e.value, mut md_opts, mut warnings)?
-                    "steps" => parse_steps_section(e.value, mut steps, mut warnings)?
+                    "site" => parse_site_section(e.value, mut site, mut key_path, mut warnings)?
+                    "markdown" => parse_markdown_section(e.value, mut md_opts, mut key_path, mut warnings)?
+                    "steps" => parse_steps_section(e.value, mut steps, mut key_path, mut warnings)?
                     _ => {}
                 }
+                let _ = key_path.try_pop()
             }
         }
         _ => fail err("workflow file must be a YAML mapping")
     }
 }
 
-priv fn parse_site_section(val: Node, mut site: SiteOptions, mut warnings: Vec<str>) fails { BouzeError } {
+priv fn parse_site_section(val: Node, mut site: SiteOptions, mut key_path: Vec<str>, mut warnings: Vec<str>) fails { BouzeError } {
     let .Obj(entries) = val else {
         fail err("'site' must be a mapping")
     }
-    section_keys("site").check_all(entries, "key", "in 'site'", mut warnings)?
+    section_keys("site").check_all(entries, "key", "in 'site'", mut key_path, mut warnings)?
     for e in entries {
+        key_path.push(e.key.clone())
         match e.key {
             "content" => {
                 if e.value is .Str(s) { site.content_folder = vpath_dir(s) }
@@ -397,21 +411,24 @@ priv fn parse_site_section(val: Node, mut site: SiteOptions, mut warnings: Vec<s
             }
             _ => {}
         }
+        let _ = key_path.try_pop()
     }
 }
 
-priv fn parse_markdown_section(val: Node, mut md_opts: MarkdownOptions, mut warnings: Vec<str>) fails { BouzeError } {
+priv fn parse_markdown_section(val: Node, mut md_opts: MarkdownOptions, mut key_path: Vec<str>, mut warnings: Vec<str>) fails { BouzeError } {
     let .Obj(entries) = val else {
         fail err("'markdown' must be a mapping")
     }
-    section_keys("markdown").check_all(entries, "key", "in 'markdown'", mut warnings)?
+    section_keys("markdown").check_all(entries, "key", "in 'markdown'", mut key_path, mut warnings)?
     for e in entries {
+        key_path.push(e.key.clone())
         match e.key {
             "extensions" => md_opts.extensions = read_extensions(e.value, "in 'markdown'", mut warnings)?
             "aside" => {
                 if e.value is .Obj(ae) {
-                    section_keys("markdown.aside").check_all(ae, "key", "in 'markdown.aside'", mut warnings)?
+                    section_keys("markdown.aside").check_all(ae, "key", "in 'markdown.aside'", mut key_path, mut warnings)?
                     for k in ae {
+                        key_path.push(k.key.clone())
                         match k.key {
                             "tag" => { if k.value is .Str(s) { md_opts.aside.tag = s.clone() } }
                             "class" => { if k.value is .Str(s) { md_opts.aside.css_class = s.clone() } }
@@ -427,6 +444,7 @@ priv fn parse_markdown_section(val: Node, mut md_opts: MarkdownOptions, mut warn
                             "titles" => { md_opts.aside.titles = k.value.clone() }
                             _ => {}
                         }
+                        let _ = key_path.try_pop()
                     }
                 }
             }
@@ -435,13 +453,15 @@ priv fn parse_markdown_section(val: Node, mut md_opts: MarkdownOptions, mut warn
                 match e.value {
                     .Bool(b) => { md_opts.tabs.enabled = b }
                     .Obj(te) => {
-                        section_keys("markdown.tabs").check_all(te, "key", "in 'markdown.tabs'", mut warnings)?
+                        section_keys("markdown.tabs").check_all(te, "key", "in 'markdown.tabs'", mut key_path, mut warnings)?
                         for k in te {
+                            key_path.push(k.key.clone())
                             match k.key {
                                 "output" => { if k.value is .Str(s) { md_opts.tabs.output = s.clone() } }
                                 "url" => { if k.value is .Str(s) { md_opts.tabs.url = s.clone() } }
                                 _ => {}
                             }
+                            let _ = key_path.try_pop()
                         }
                     }
                     _ => {}
@@ -452,13 +472,15 @@ priv fn parse_markdown_section(val: Node, mut md_opts: MarkdownOptions, mut warn
                 match e.value {
                     .Bool(b) => { md_opts.math.enabled = b }
                     .Obj(me) => {
-                        section_keys("markdown.math").check_all(me, "key", "in 'markdown.math'", mut warnings)?
+                        section_keys("markdown.math").check_all(me, "key", "in 'markdown.math'", mut key_path, mut warnings)?
                         for k in me {
+                            key_path.push(k.key.clone())
                             match k.key {
                                 "output" => { if k.value is .Str(s) { md_opts.math.output = s.clone() } }
                                 "macros" => { md_opts.math.macros = k.value.clone() }
                                 _ => {}
                             }
+                            let _ = key_path.try_pop()
                         }
                     }
                     _ => {}
@@ -490,26 +512,30 @@ priv fn parse_markdown_section(val: Node, mut md_opts: MarkdownOptions, mut warn
             }
             "code" => {
                 if e.value is .Obj(ce) {
-                    section_keys("markdown.code").check_all(ce, "key", "in 'markdown.code'", mut warnings)?
+                    section_keys("markdown.code").check_all(ce, "key", "in 'markdown.code'", mut key_path, mut warnings)?
                     for k in ce {
+                        key_path.push(k.key.clone())
                         match k.key {
                             "class-prefix" => { if k.value is .Str(s) { md_opts.code_class_prefix = s.clone() } }
                             _ => {}
                         }
+                        let _ = key_path.try_pop()
                     }
                 }
             }
             _ => {}
         }
+        let _ = key_path.try_pop()
     }
 }
 
-priv fn parse_steps_section(val: Node, mut steps: Vec<StepDefinition>, mut warnings: Vec<str>) fails { BouzeError } {
+priv fn parse_steps_section(val: Node, mut steps: Vec<StepDefinition>, mut key_path: Vec<str>, mut warnings: Vec<str>) fails { BouzeError } {
     let .Obj(entries) = val else {
         fail err("'steps' must be a mapping")
     }
     for e in entries {
         let name = e.key.clone()
+        key_path.push(name.clone())
         if !is_valid_step_name(name) {
             fail err("invalid step name '$name'")
         }
@@ -518,8 +544,9 @@ priv fn parse_steps_section(val: Node, mut steps: Vec<StepDefinition>, mut warni
         }
         let def = StepDefinition.new(name.clone())
         let ignored: Vec<str> = []
-        step_fields().check_all(fields, "field", "in step '$name'", mut ignored)?
+        step_fields().check_all(fields, "field", "in step '$name'", mut key_path, mut ignored)?
         for f in fields {
+            key_path.push(f.key.clone())
             match f.key {
                 "inputs" => def.inputs = read_str_or_list(f.value, "inputs", name)?
                 "needs" => def.needs = read_str_or_list(f.value, "needs", name)?
@@ -549,6 +576,7 @@ priv fn parse_steps_section(val: Node, mut steps: Vec<StepDefinition>, mut warni
                 }
                 _ => {}
             }
+            let _ = key_path.try_pop()
         }
         if def.uses.is_empty() && def.run_cmd.is_empty() {
             fail err("step '$name' must specify 'uses' or 'run'")
@@ -560,39 +588,46 @@ priv fn parse_steps_section(val: Node, mut steps: Vec<StepDefinition>, mut warni
             let command = command_fields()
             for f in fields {
                 if command.contains(f.key) {
+                    key_path.push(f.key.clone())
                     fail err("field '${f.key}' in step '$name' is only valid with 'run'")
                 }
             }
         }
         if def.enabled {
-            check_options(def, mut ignored)?
+            check_options(def, mut key_path, mut ignored)?
             for w in move ignored {
                 warnings.push(move w)
             }
         }
         steps.push(move def)
+        let _ = key_path.try_pop()
     }
 }
 
 /// Check the name in `uses`, the names in `with`, and the values of `strict` and `extensions`.
-priv fn check_options(def: StepDefinition, mut warnings: Vec<str>) fails { BouzeError } {
+priv fn check_options(def: StepDefinition, mut key_path: Vec<str>, mut warnings: Vec<str>) fails { BouzeError } {
     if def.uses.is_empty() {
         return ()
     }
     let steps = builtin_steps()
     if !steps.contains(def.uses) {
-        fail err("unknown built-in step '${def.uses}'${did_you_mean(def.uses, steps)}")
+        fail err("unknown built-in step '${def.uses}' in step '${def.name}'${did_you_mean(def.uses, steps)}")
     }
     let place = "for step '${def.name}'"
+    key_path.push("with")
     if step_options(def.uses) is .Some(known) && def.with_opts is .Obj(options) {
-        known.check_all(options, "option", place, mut warnings)?
+        known.check_all(options, "option", place, mut key_path, mut warnings)?
     }
     if def.uses == "liquid" && def.with_opts.obj_get("strict") is .Some(value) && !(value is .Bool(_)) {
+        key_path.push("strict")
         fail err("option 'strict' $place must be true or false")
     }
     if def.uses == "markdown" && def.with_opts.obj_get("extensions") is .Some(value) {
+        key_path.push("extensions")
         let _ = read_extensions(value, place, mut warnings)?
+        let _ = key_path.try_pop()
     }
+    let _ = key_path.try_pop()
 }
 
 /// Build the default Bouze workflow for a site without `bouze.yml` (or `douze.yml`).
@@ -681,7 +716,8 @@ pub fn default_workflow(site: SiteOptions) -> WorkflowDefinition {
 }
 
 /// Topologically sort steps (Kahn's algorithm preserving definition order) and verify DAG validity.
-pub fn topo_sort_steps(wf: WorkflowDefinition) -> Vec<u64> fails { BouzeError } {
+/// If the function fails, `key_path` is the path to the step with the error.
+pub fn topo_sort_steps(wf: WorkflowDefinition, mut key_path: Vec<str>) -> Vec<u64> fails { BouzeError } {
     let n = wf.steps.len()
     let name_to_idx: Map<str, u64> = Map.new()
     for i in 0..n {
@@ -699,6 +735,7 @@ pub fn topo_sort_steps(wf: WorkflowDefinition) -> Vec<u64> fails { BouzeError } 
     }
 
     for i in 0..n {
+        key_path = ["steps", wf.steps[i].name.clone()]
         if wf.steps[i].needs.is_empty() && wf.steps[i].inputs.is_empty() {
             fail err("step '${wf.steps[i].name}' has no 'needs' and no 'inputs', so nothing enters it")
         }
@@ -725,7 +762,9 @@ pub fn topo_sort_steps(wf: WorkflowDefinition) -> Vec<u64> fails { BouzeError } 
             }
         }
         let .Some(u) = picked else {
-            fail err("workflow contains a dependency cycle")
+            let cycle = find_cycle(wf, name_to_idx, visited)
+            key_path = ["steps", cycle[0].clone()]
+            fail err("steps form a cycle: ${std.text.join(cycle, " -> ")}")
         }
         visited[u] = true
         order.push(u)
@@ -734,6 +773,32 @@ pub fn topo_sort_steps(wf: WorkflowDefinition) -> Vec<u64> fails { BouzeError } 
         }
     }
     order
+}
+
+/// Names of steps that need each other. Each step needs the next one, and the last name is the first one again.
+/// Each step that is not in `visited` needs another step that is not in `visited`.
+priv fn find_cycle(wf: WorkflowDefinition, name_to_idx: Map<str, u64>, visited: Vec<bool>) -> Vec<str> {
+    let names: Vec<str> = []
+    // The position of each step in `names`
+    let positions: Map<u64, u64> = Map.new()
+    let cur: u64 = 0
+    while visited[cur] {
+        cur = cur + 1
+    }
+    while !positions.contains(cur) {
+        positions.insert(cur, names.len())
+        names.push(wf.steps[cur].name.clone())
+        for need in wf.steps[cur].needs {
+            if name_to_idx.lookup(need) is .Some(i) && !visited[i] {
+                cur = i
+                break
+            }
+        }
+    }
+    // The first steps can be outside the cycle
+    let cycle = names[positions.lookup(cur) ?? 0..names.len()].to_vec()
+    cycle.push(wf.steps[cur].name.clone())
+    cycle
 }
 
 /// Format workflow as compact YAML matching `douze --print-workflow`.
@@ -802,7 +867,8 @@ test "load docs bouze.yml workflow" {
     let loaded = load_workflow_yaml(sample_yml, "bouze.yml")?
     assert loaded.site.url == "https://example.com"
     assert loaded.workflow.steps.len() == 2
-    let order = topo_sort_steps(loaded.workflow)?
+    let key_path: Vec<str> = []
+    let order = topo_sort_steps(loaded.workflow, mut key_path)?
     assert order == [0u64, 1u64]
 }
 
@@ -830,22 +896,56 @@ test "a disabled step can have errors in its needs and uses" {
     assert workflow_to_yaml(wf) == "steps:\n  write: { inputs: \"**\", uses: write }\n"
 }
 
-test "errors in the needs and uses of a step stop the build" {
+test "an error in a workflow file shows the position and the step" {
     for (yml, msg) in [
-        ("steps:\n  write: { uses: write }\n", "step 'write' has no 'needs' and no 'inputs', so nothing enters it"),
-        ("steps:\n  pages: { inputs: '**', uses: frontmatter, enabled: false }\n  write: { needs: pages, uses: write }\n", "step 'write' has no 'needs' and no 'inputs', so nothing enters it"),
-        ("steps:\n  pages: { needs: x, uses: frontmatter, enabled: false }\n  write: { needs: pages, uses: write }\n", "step 'write' needs unknown step 'x'"),
-        ("steps:\n  write: { inputs: '**', uses: wrote }\n", "unknown built-in step 'wrote'; did you mean 'write'?"),
+        // The graph of the steps
+        ("steps:\n  write: { uses: write }\n", "(2,3): step 'write' has no 'needs' and no 'inputs', so nothing enters it"),
+        ("steps:\n  pages: { inputs: '**', uses: frontmatter, enabled: false }\n  write: { needs: pages, uses: write }\n", "(3,3): step 'write' has no 'needs' and no 'inputs', so nothing enters it"),
+        ("steps:\n  pages: { needs: x, uses: frontmatter, enabled: false }\n  write: { needs: pages, uses: write }\n", "(3,3): step 'write' needs unknown step 'x'"),
+        ("steps:\n  write: { inputs: '**', uses: wrote }\n", "(2,3): unknown built-in step 'wrote' in step 'write'; did you mean 'write'?"),
+        ("steps:\n  a: { needs: a, uses: write }\n", "(2,3): step 'a' cannot depend on itself"),
+        ("steps:\n  a: { needs: [b], uses: links }\n  b: { needs: a, uses: links }\n", "(2,3): steps form a cycle: a -> b -> a"),
+        ("steps:\n  write: { needs: [x, c], uses: write }\n  x: { inputs: '**', uses: links }\n  a: { needs: [x, b], uses: links }\n  b: { needs: c, uses: links }\n  c: { needs: a, uses: links }\n", "(6,3): steps form a cycle: c -> a -> b -> c"),
+        // The fields of a step
+        ("steps: [a]\n", "(1,1): 'steps' must be a mapping"),
+        ("steps:\n  A: {}\n", "(2,3): invalid step name 'A'"),
+        ("steps:\n  a: 1\n", "(2,3): step 'a' must be a mapping"),
+        ("steps:\n  a: { inputs: x }\n", "(2,3): step 'a' must specify 'uses' or 'run'"),
+        ("steps:\n  a:\n    inputs: x\n    uses: write\n    use: write\n", "(5,5): unknown field 'use' in step 'a'; did you mean 'uses'?"),
+        ("steps:\n  a: { inputs: x, uses: write, needs: 1 }\n", "(2,32): 'needs' of step 'a' must be a string or list of strings"),
+        ("steps:\n  a:\n    with: 1\n", "(3,5): 'with' of step 'a' must be a mapping"),
+        // The other sections
+        ("- steps\n", ": workflow file must be a YAML mapping"),
+        ("site: {}\nstep: {}\n", "(2,1): unknown top-level key 'step'; did you mean 'steps'?"),
+        ("site:\n  content: a\n  title: b\n", "(3,3): unknown key 'title' in 'site'; expected 'content', 'data', 'includes', 'shortcodes', 'output', 'url', 'sitemap' or 'parallelism'"),
+        ("markdown: 1\n", "(1,1): 'markdown' must be a mapping"),
+        ("markdown:\n  links: auto\n  charts: 1\n", "(3,3): 'charts' must be true or false"),
+        ("markdown:\n  aside:\n    tag: div\n    kind: [a]\n", "(4,5): unknown key 'kind' in 'markdown.aside'; did you mean 'kinds'?"),
+        ("markdown:\n  tabs: { output: a, urls: b }\n", "(2,22): unknown key 'urls' in 'markdown.tabs'; did you mean 'url'?"),
+        ("markdown:\n  math: { macro: {} }\n", "(2,11): unknown key 'macro' in 'markdown.math'; did you mean 'macros'?"),
+        ("markdown:\n  code: { prefix: a }\n", "(2,11): unknown key 'prefix' in 'markdown.code'; expected 'class-prefix'"),
+        // YAML
+        ("\u{FEFF}site: { é: 1 }\n", "(1,9): unknown key 'é' in 'site'; expected 'content', 'data', 'includes', 'shortcodes', 'output', 'url', 'sitemap' or 'parallelism'"),
+        ("\u{FEFF}# é\r\nsite: { url: é, é: 1 }\r\n", "(2,17): unknown key 'é' in 'site'; expected 'content', 'data', 'includes', 'shortcodes', 'output', 'url', 'sitemap' or 'parallelism'"),
+        ("site:\n  url: a\n  'two words': b\n", "(3,4): unknown key 'two words' in 'site'; expected 'content', 'data', 'includes', 'shortcodes', 'output', 'url', 'sitemap' or 'parallelism'"),
+        ("site:\n  \"a\\x62\": 1\n", "(1,1): unknown key 'ab' in 'site'; expected 'content', 'data', 'includes', 'shortcodes', 'output', 'url', 'sitemap' or 'parallelism'"),
+        ("steps:\n  a: &a { inputs: x, uses: write }\n  b: { <<: *a, uses: a }\n", "(3,3): unknown built-in step 'a' in step 'b'"),
+        ("steps:\n  a: { inputs: x, <<: { use: a }, uses: write }\n", "(2,3): unknown field 'use' in step 'a'; did you mean 'uses'?"),
+        ("steps:\n  a: { uses: write, inputs: x }\n  a: { uses: b, inputs: x }\n", "(3,3): unknown built-in step 'b' in step 'a'"),
+        ("steps:\n  a: {\n", "(3,1): unterminated flow collection"),
     ] {
-        let r = try { load_workflow_yaml(yml, "bouze.yml")? }
-        assert r is .Err(e) && e.msg == "bouze.yml: $msg"
+        let found = match try { load_workflow_yaml(yml, "a b/bouze.yml")? } {
+            .Ok(_) => "no error"
+            .Err(e) => e.msg
+        }
+        std.r#test.assert_eq_str(yml, found, "a b/bouze.yml$msg")
     }
 }
 
 test "a value of enabled other than true and false stops the build" {
     for value in ["'vars.og == false'", "'false'", "no", "0", "[false]", ""] {
         let r = try { load_workflow_yaml("steps:\n  md: { inputs: '**', uses: markdown }\n  write:\n    needs: md\n    uses: write\n    enabled: $value\n", "site/bouze.yml")? }
-        assert r is .Err(e) && e.msg == "site/bouze.yml: 'enabled' of step 'write' must be true or false; expressions are not supported"
+        assert r is .Err(e) && e.msg == "site/bouze.yml(6,5): 'enabled' of step 'write' must be true or false; expressions are not supported"
     }
     for (value, count) in [("true", 2u64), ("false", 1u64), ("False", 1u64)] {
         let loaded = load_workflow_yaml("steps:\n  md: { inputs: '**', uses: markdown }\n  write: { needs: md, uses: write, enabled: $value }\n", "site/bouze.yml")?

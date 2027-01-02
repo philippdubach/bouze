@@ -89,9 +89,12 @@ pub fn command_fields() -> Vec<str> {
 }
 
 /// Check the names in a mapping of the workflow file. `what` and `place` describe a name in a message, as in `key 'x' in 'site'`.
-pub fn KnownNames.check_all(known: KnownNames, entries: Vec<NodeEntry>, what: str, place: str, mut warnings: Vec<str>) fails { BouzeError } {
+/// `key_path` is the path to this mapping. If the function fails, the path ends with the name that has the error.
+pub fn KnownNames.check_all(known: KnownNames, entries: Vec<NodeEntry>, what: str, place: str, mut key_path: Vec<str>, mut warnings: Vec<str>) fails { BouzeError } {
     for e in entries {
+        key_path.push(e.key.clone())
         known.check(e.key, e.value, what, place, mut warnings)?
+        let _ = key_path.try_pop()
     }
 }
 
@@ -168,29 +171,29 @@ priv fn is_empty_node(n: Node) -> bool {
 
 test "an unknown name in the workflow file stops the build" {
     for (yml, msg) in [
-        ("steps: { search: { inputs: '**', uses: minisearch, with: { skpi: 'tags/**' } } }", "unknown option 'skpi' for step 'search'; did you mean 'skip'?"),
-        ("steps: { search: { inputs: '**', uses: minisearch, with: { ignore-class: a } } }", "unknown option 'ignore-class' for step 'search'; did you mean 'ignore-classes'?"),
-        ("steps: { brand: { inputs: '**', uses: data, with: { größe: 1 } } }", "unknown option 'größe' for step 'brand'; expected 'scope' or 'root'"),
-        ("steps: { write: { inputs: '**', uses: write, with: { clean: true } } }", "unknown option 'clean' for step 'write'"),
-        ("steps: { md: { inputs: '**', uses: markdown, with: { extensions: [pipetable] } } }", "unknown Markdown extension 'pipetable' for step 'md'; did you mean 'pipetables'?"),
-        ("steps: { md: { inputs: '**', uses: markdown, neds: a } }", "unknown field 'neds' in step 'md'; did you mean 'needs'?"),
-        ("steps: { md: { inputs: '**', uses: markdwon } }", "unknown built-in step 'markdwon'; did you mean 'markdown'?"),
-        ("steps: { pages: { inputs: '**', uses: frontmatter }, write: { needs: page, uses: write } }", "step 'write' needs unknown step 'page'; did you mean 'pages'?"),
-        ("steps: { write: { inputs: '**', uses: write, env: { A: b } } }", "field 'env' in step 'write' is only valid with 'run'"),
-        ("markdown: { extensions: [alerts, foot notes] }", "unknown Markdown extension 'foot notes' in 'markdown'; did you mean 'footnotes'?"),
-        ("markdown: { extensions: pipetables+Alert }", "unknown Markdown extension 'alert' in 'markdown'; did you mean 'alerts'?"),
-        ("markdown: { extensions: [1] }", "unknown Markdown extension '1' in 'markdown'; expected 'pipetables', 'gfm-pipetables', 'footnotes', 'tasklists', 'strikethrough', 'autolinks', 'alerts' or 'customcontainers'"),
-        ("markdown: { extensions: { alerts: true } }", "'extensions' in 'markdown' must be a string or a list of strings"),
-        ("markdown: { chart: true }", "unknown key 'chart' in 'markdown'; did you mean 'charts'?"),
-        ("markdown: { aside: { kind: [note] } }", "unknown key 'kind' in 'markdown.aside'; did you mean 'kinds'?"),
-        ("markdown: { code: { class-prefx: x } }", "unknown key 'class-prefx' in 'markdown.code'; did you mean 'class-prefix'?"),
-        ("markdown: { tabs: { folder: x } }", "unknown key 'folder' in 'markdown.tabs'; expected 'output' or 'url'"),
-        ("markdown: { math: { macro: {} } }", "unknown key 'macro' in 'markdown.math'; did you mean 'macros'?"),
-        ("site:\r\n  contnet: pages\r\n", "unknown key 'contnet' in 'site'; did you mean 'content'?"),
-        ("Site: {}", "unknown top-level key 'Site'; did you mean 'site'?"),
+        ("steps: { search: { inputs: '**', uses: minisearch, with: { skpi: 'tags/**' } } }", "(1,60): unknown option 'skpi' for step 'search'; did you mean 'skip'?"),
+        ("steps: { search: { inputs: '**', uses: minisearch, with: { ignore-class: a } } }", "(1,60): unknown option 'ignore-class' for step 'search'; did you mean 'ignore-classes'?"),
+        ("steps: { brand: { inputs: '**', uses: data, with: { größe: 1 } } }", "(1,53): unknown option 'größe' for step 'brand'; expected 'scope' or 'root'"),
+        ("steps: { write: { inputs: '**', uses: write, with: { clean: true } } }", "(1,54): unknown option 'clean' for step 'write'"),
+        ("steps: { md: { inputs: '**', uses: markdown, with: { extensions: [pipetable] } } }", "(1,54): unknown Markdown extension 'pipetable' for step 'md'; did you mean 'pipetables'?"),
+        ("steps: { md: { inputs: '**', uses: markdown, neds: a } }", "(1,46): unknown field 'neds' in step 'md'; did you mean 'needs'?"),
+        ("steps: { md: { inputs: '**', uses: markdwon } }", "(1,10): unknown built-in step 'markdwon' in step 'md'; did you mean 'markdown'?"),
+        ("steps: { pages: { inputs: '**', uses: frontmatter }, write: { needs: page, uses: write } }", "(1,54): step 'write' needs unknown step 'page'; did you mean 'pages'?"),
+        ("steps: { write: { inputs: '**', uses: write, env: { A: b } } }", "(1,46): field 'env' in step 'write' is only valid with 'run'"),
+        ("markdown: { extensions: [alerts, foot notes] }", "(1,13): unknown Markdown extension 'foot notes' in 'markdown'; did you mean 'footnotes'?"),
+        ("markdown: { extensions: pipetables+Alert }", "(1,13): unknown Markdown extension 'alert' in 'markdown'; did you mean 'alerts'?"),
+        ("markdown: { extensions: [1] }", "(1,13): unknown Markdown extension '1' in 'markdown'; expected 'pipetables', 'gfm-pipetables', 'footnotes', 'tasklists', 'strikethrough', 'autolinks', 'alerts' or 'customcontainers'"),
+        ("markdown: { extensions: { alerts: true } }", "(1,13): 'extensions' in 'markdown' must be a string or a list of strings"),
+        ("markdown: { chart: true }", "(1,13): unknown key 'chart' in 'markdown'; did you mean 'charts'?"),
+        ("markdown: { aside: { kind: [note] } }", "(1,22): unknown key 'kind' in 'markdown.aside'; did you mean 'kinds'?"),
+        ("markdown: { code: { class-prefx: x } }", "(1,21): unknown key 'class-prefx' in 'markdown.code'; did you mean 'class-prefix'?"),
+        ("markdown: { tabs: { folder: x } }", "(1,21): unknown key 'folder' in 'markdown.tabs'; expected 'output' or 'url'"),
+        ("markdown: { math: { macro: {} } }", "(1,21): unknown key 'macro' in 'markdown.math'; did you mean 'macros'?"),
+        ("site:\r\n  contnet: pages\r\n", "(2,3): unknown key 'contnet' in 'site'; did you mean 'content'?"),
+        ("Site: {}", "(1,1): unknown top-level key 'Site'; did you mean 'site'?"),
     ] {
         let r = try { load_workflow_yaml(yml, "my site/bouze.yml")? }
-        assert r is .Err(e) && e.msg == "my site/bouze.yml: $msg"
+        assert r is .Err(e) && e.msg == "my site/bouze.yml$msg"
     }
 }
 
@@ -298,12 +301,12 @@ test "a workflow sample can have settings of Douze, and no unknown names" {
         let _ = validate_workflow_snippet(yml)?
     }
     for (yml, msg) in [
-        ("vars: {}\nsites: {}\n", "unknown top-level key 'sites'; did you mean 'site'?"),
-        ("search:\n  uses: minisearch\n  with: { bost: { title: 1 } }\n", "unknown option 'bost' for step 'search'; did you mean 'boost'?"),
-        ("- a\n", "workflow file must be a YAML mapping"),
+        ("vars: {}\nsites: {}\n", "fence(2,1): unknown top-level key 'sites'; did you mean 'site'?"),
+        ("search:\n  uses: minisearch\n  with: { bost: { title: 1 } }\n", "fence(3,11): unknown option 'bost' for step 'search'; did you mean 'boost'?"),
+        ("- a\n", "fence: workflow file must be a YAML mapping"),
     ] {
         let r = try { validate_workflow_snippet(yml)? }
-        assert r is .Err(e) && e.msg == msg
+        assert r is .Err(e) && e.in_file("fence") == msg
     }
 }
 

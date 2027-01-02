@@ -100,6 +100,50 @@ priv fn yaml_node_to_node(doc: yaml.Doc, id: yaml.NodeId, depth: u64) -> Node fa
     }
 }
 
+/// Error with the position of a key in a YAML text. `key_path` has the keys from the root to this key.
+/// A key from `<<` and a key with escapes have no position. The error then has the position of the key above.
+pub fn yaml_key_error(text: str, key_path: Vec<str>, msg: str) -> TextError {
+    let found = TextError { line: 0, col: 0, msg: msg.clone() }
+    let parsed: Option<yaml.Doc> = try { yaml.Doc.parse(text)? }
+    let .Some(doc) = parsed else { return found }
+    let parent = doc.root_id()
+    for key in key_path {
+        let .Some(map) = parent else { break }
+        parent = .None
+        let cur = doc.first_child(map)
+        while cur is .Some(key_id) {
+            let .Some(value_id) = doc.next_child(map, key_id) else { break }
+            // If a key occurs two times, the last value counts
+            if doc.resolve(key_id) is .Some(id) && doc.as_str(id) is .Some(s) && s == key {
+                parent = doc.resolve(value_id)
+                if yaml_scalar_offset(doc, text, key_id) is .Some(at) {
+                    let (line, col) = line_col(text, at)
+                    found = TextError { line, col, ..found }
+                }
+            }
+            cur = doc.next_child(map, value_id)
+        }
+    }
+    found
+}
+
+/// Byte offset of a scalar in the text of a YAML document, or `.None` if the scalar has escapes.
+/// The package `yaml` has no function for this. But it gives a scalar only if `text` contains the end of the scalar.
+priv fn yaml_scalar_offset(doc: yaml.Doc, text: [u8], id: yaml.NodeId) -> Option<u64> {
+    let .Some(value) = doc.as_bytes_with(text, id) else { return .None }
+    let low: u64 = 0
+    let high = text.len
+    while low < high {
+        let mid = (low + high) / 2
+        if doc.as_bytes_with(text[0..mid], id) is .Some(_) {
+            high = mid
+        } else {
+            low = mid + 1
+        }
+    }
+    if low < value.len { .None } else { .Some(low - value.len) }
+}
+
 /// Type a plain (unquoted) YAML scalar following Douze's scalar rules.
 pub fn parse_plain_yaml_scalar(s: str) -> Node {
     if s.is_empty() || s == "null" || s == "Null" || s == "NULL" || s == "~" {

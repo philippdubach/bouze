@@ -52,8 +52,10 @@ title: [intentionally unclosed
 error: check-code: /guide/config/index.html: invalid yaml fence
 error: check-code: /guide/data/index.html: invalid json fence
 error: check-code: /guide/frontmatter/index.html: invalid toml fence
-error: check-code: /guide/search/index.html: invalid workflow fence: unknown option 'skpi' for step 'search'; did you mean 'skip'?
+error: check-code: /guide/search/index.html: invalid workflow fence(5,7): unknown option 'skpi' for step 'search'; did you mean 'skip'?
 ```
+
+A `yaml` fence with `bouze.yml` or `douze.yml` in its info string must be a correct workflow file. `(5,7)` is the line and the column in the fence.
 
 ## Example
 

@@ -10,6 +10,7 @@ An error in the text of a file has a position:
 
 | Position | Meaning |
 | --- | --- |
+| `bouze.yml(6,5)` | Line 6, column 5 of the workflow file. |
 | `/_content/guide/intro.md(12,5)` | Line 12, column 5 of the source file. The lines of the front matter count. |
 | `/_content/guide/intro.md(12)` | Line 12 of the source file. |
 | `/_content/guide/intro.md: /_includes/card.html(3,1)` | Line 3, column 1 of an include or a layout that the page uses. |
@@ -17,9 +18,9 @@ An error in the text of a file has a position:
 
 ## Workflow and `bouze.yml` errors
 
-### `workflow contains a dependency cycle`
+### `steps form a cycle: markdown -> layout -> markdown`
 
-Two or more steps depend on each other via `needs:`. Run through each step's `needs:` list and ensure edges flow strictly forward (for example `pages` → `permalink` → `collections` → `render` → `markdown` → `layout` → `write`).
+Two or more steps depend on each other via `needs:`. In this example, `markdown` needs `layout`, and `layout` needs `markdown`. Run through each step's `needs:` list and ensure edges flow strictly forward (for example `pages` → `permalink` → `collections` → `render` → `markdown` → `layout` → `write`).
 
 ### `step '<name>' needs unknown step '<dep>'`
 

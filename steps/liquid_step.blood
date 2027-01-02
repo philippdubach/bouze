@@ -247,7 +247,7 @@ test "strict stops the build for an undefined variable and not for a missing pro
             ("true", "```\n{{ titel }}\n```\n{% raw %}{{ titel }}{% endraw %}", "```\n{{ titel }}\n```\n{{ titel }}"),
             ("false", "a{{ titel }}{% include 'text.html' %}", "a"),
             ("true", "{% assign x = page.titel %}{{ x }}{{ x[0] }}{{ x[title] }}", ""),
-            ("'true'", "a", "error: $root/bouze.yml: option 'strict' for step 'render' must be true or false"),
+            ("'true'", "a", "error: $root/bouze.yml(5,68): option 'strict' for step 'render' must be true or false"),
         ] {
             std.sys.write_text("$root/_content/index.md", "---\ntitle: A\nnone:\n---\n$body")?
             std.sys.write_text("$root/bouze.yml", "steps:\n  pages: { inputs: '_content/**', uses: frontmatter }\n  permalink: { needs: pages, uses: permalink, with: { root: _content } }\n  collections: { needs: permalink, uses: collect }\n  render: { needs: [permalink, collections], uses: liquid, with: { strict: $strict } }\n  write: { needs: render, uses: write }\n")?

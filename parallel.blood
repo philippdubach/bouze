@@ -99,6 +99,6 @@ test "site.parallelism sets the number of workers, and -p wins" {
     }
     for value in ["0", "-1", "1.5", "'4'", "many", "", "[4]"] {
         let r = try { load_workflow_yaml("site:\n  parallelism: $value\n", "bouze.yml")? }
-        assert r is .Err(e) && e.msg == "bouze.yml: 'parallelism' in 'site' must be a positive integer"
+        assert r is .Err(e) && e.msg == "bouze.yml(2,3): 'parallelism' in 'site' must be a positive integer"
     }
 }

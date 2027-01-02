@@ -151,6 +151,12 @@ test "an error or a warning shows the step, the file, and the line" {
             ([("_content/p.md", "---\nlayout: base\n---\n"), ("_includes/base.html", "---\na: 1\n---\n<p>\n{% error 'boom' %}\n")], "layout: /_content/p.md: /_includes/base.html(5,1): boom"),
             ([("_content/p.md", "---\nlayout: base\n---\n"), ("_includes/base.html", "---\na: 1\n---\n<p>\n{% warn 'a' %}\n")], "warn: /_content/p.md: /_includes/base.html(5,1): a"),
             ([("_content/p.md", "---\nlayout: base\n---\n"), ("_includes/base.html", "{% include 'i' %}\n"), ("_includes/i.liquid", "1\n{% error 'boom' %}")], "layout: /_content/p.md: /_includes/base.html: /_includes/i.liquid(2,1): boom"),
+            // The workflow file, and an example of it in a page
+            ([("bouze.yml", "steps:\r\n  render:\r\n    inputs: '**'\r\n    uses: nothing\r\n")], "bouze.yml(2,3): unknown built-in step 'nothing' in step 'render'"),
+            ([("bouze.yml", "steps:\n  a: { needs: b, uses: links }\n  b: { needs: a, uses: links }\n")], "bouze.yml(2,3): steps form a cycle: a -> b -> a"),
+            ([("douze.yml", "site: { title: a }\n")], "douze.yml(1,9): unknown key 'title' in 'site'; expected 'content', 'data', 'includes', 'shortcodes', 'output', 'url', 'sitemap' or 'parallelism'"),
+            ([("bouze.yml", "steps:\n  a: [\n")], "bouze.yml(3,1): unterminated flow collection"),
+            ([("bouze.yml", "steps:\n  pages: { inputs: '_content/**', uses: markdown }\n  check: { needs: pages, uses: check-code }\n"), ("_content/p.md", "```yaml title=\"bouze.yml\"\nrender:\n  uses: liquid\n  if: 1\n```\n")], "check-code: /_content/p.html: invalid workflow fence(3,3): unknown field 'if' in step 'render'; expected 'inputs', 'needs', 'match', 'uses', 'run', 'with', 'enabled', 'tool', 'mode', 'outputs', 'sources', 'version', 'env', 'cwd', 'timeout', 'stderr' or 'shell'"),
             // Liquid in values of the front matter
             ([("_content/p.md", "---\npermalink: /{% nothing %}\n---\n")], "permalink: /_content/p.md: line 1, col 2 of 'permalink': unknown Liquid tag 'nothing'"),
             ([("_content/p.md", "---\npermalink: '/{{ 1 | divided_by: 0 }}'\n---\n")], "permalink: /_content/p.md: line 1, col 2 of 'permalink': divided by 0"),
@@ -173,7 +179,7 @@ test "an error or a warning shows the step, the file, and the line" {
                     .Err(e) => e.msg
                 }
             }
-            std.r#test.assert_eq_str("site $i", found, cases[i].1)
+            std.r#test.assert_eq_str("site $i", found.replace("${opts.source_dir}/", ""), cases[i].1)
         }
     }
 }

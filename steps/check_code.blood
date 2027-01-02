@@ -380,7 +380,7 @@ priv fn check_html_code_fences(
                 } else if meta.contains("bouze.yml") || meta.contains("douze.yml") {
                     let wf_res = try { validate_workflow_snippet(raw_code)? }
                     if wf_res is .Err(e) {
-                        err_msg = "invalid workflow fence: ${e.msg}"
+                        err_msg = e.in_file("invalid workflow fence")
                     }
                 }
             }
