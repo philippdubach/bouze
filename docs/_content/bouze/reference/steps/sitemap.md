@@ -27,6 +27,7 @@ The step emits only its generated files, so [write](write.md) must depend on bot
   - Pages with `noindex: true`
   - Pages with the rule `noindex` or `none` in `robots`, for example `robots: noindex, follow` or `robots: [nofollow, none]`
   - Pages with a `redirect`
+  - Addresses of more than 2,048 characters. The build shows a warning for each of them.
 - Reads `noindex`, `robots`, `redirect`, and the dates in the front matter of a page, and then in the data of its folder.
 - Preserves any existing `sitemap.xml` (at `with.output`) or `/robots.txt` already present in the incoming files rather than overwriting them.
 - When `with.robots` is not `false`, a sitemap exists, and no `/robots.txt` already exists, emits `/robots.txt`:

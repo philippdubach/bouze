@@ -1,8 +1,9 @@
 namespace bouze
 
-/// The most entries and bytes that a sitemap file can have (sitemaps.org).
+/// The most entries and bytes that a sitemap file can have, and the most characters of an address (sitemaps.org).
 priv const MAX_SITEMAP_URLS: u64 = 50000
 priv const MAX_SITEMAP_BYTES: u64 = 52428800
+priv const MAX_SITEMAP_ADDRESS: u64 = 2048
 
 /// An entry of the sitemap. The file does not get the values that are empty.
 priv struct SitemapEntry {
@@ -19,7 +20,7 @@ pub fn run_sitemap_step(
     files: Vec<VirtualFile>,
     scopes: ScopeSet,
     ctx: BuildContext,
-) -> StepResult fails { BouzeError } {
+) -> StepResult needs { std.sys.Stdio } fails { BouzeError } {
     run_sitemap_step_groups(def, [files.clone()], [0u64], scopes, ctx)?
 }
 
@@ -30,7 +31,7 @@ pub fn run_sitemap_step_groups(
     dep_indices: Vec<u64>,
     scopes: ScopeSet,
     ctx: BuildContext,
-) -> StepResult fails { BouzeError } {
+) -> StepResult needs { std.sys.Stdio } fails { BouzeError } {
     let out_raw = if def.with_opts.obj_get("output") is .Some(.Str(s)) && !s.is_empty() { s } else { "sitemap.xml" }
     let out_path = vpath_file(out_raw)
     let folder = vpath_get_dir(out_path)
@@ -79,7 +80,7 @@ pub fn run_sitemap_step_groups(
 
                 let loc = "$site_root${encode_url_path(normalize_url(f.path))}"
                 let entry = SitemapEntry { loc, lastmod: page_lastmod(folders, f.metadata), changefreq: "", priority: "" }
-                if !values.is_null() && values != .Bool(true) {
+                if !values.is_null() && values != .Bool(true) && entry.loc.len() <= MAX_SITEMAP_ADDRESS {
                     set_sitemap_values(mut entry, values, "'sitemap' of '${f.name()}'", mut errors)
                 }
                 entries.push(move entry)
@@ -91,6 +92,13 @@ pub fn run_sitemap_step_groups(
         }
 
         entries.sort_by { a, b => cmp_str(a.loc, b.loc) }
+        for e in entries {
+            if e.loc.len() > MAX_SITEMAP_ADDRESS && !ctx.quiet {
+                let start = e.loc[0..std.text.floor_char_boundary(e.loc, 80)]
+                std.sys.Stdio.eprintln("warn: '$start...' is left out of the sitemap: its url is longer than 2048 characters")
+            }
+        }
+        entries.retain { e => e.loc.len() <= MAX_SITEMAP_ADDRESS }
         outputs = sitemap_files(entries, out_path, site_root)
         has_sitemap = !outputs.is_empty()
     }
@@ -517,7 +525,7 @@ test "an incorrect value of sitemap stops the build, and the error names the pag
         std.sys.Fs.make_dir_all("$root/_content/docs")?
         std.sys.write_text("$root/bouze.yml", "site: { url: 'https://example.com' }\nsteps:\n  pages: { inputs: '_content/**', uses: frontmatter }\n  permalink: { needs: pages, uses: permalink, with: { root: _content } }\n  paginate: { needs: permalink, uses: paginate }\n  sitemap: { needs: paginate, uses: sitemap, with: { skip: 'skipped/**' } }\n")?
         // These pages are not in the sitemap, so their values give no error
-        for (name, values) in [("404", ""), ("skipped", ""), ("a", "noindex: true\n"), ("b", "robots: none\n"), ("c", "redirect: /new/\n")] {
+        for (name, values) in [("404", ""), ("skipped", ""), ("a", "noindex: true\n"), ("b", "robots: none\n"), ("c", "redirect: /new/\n"), ("d", "permalink: /${"long/".repeat(500)}\n")] {
             std.sys.write_text("$root/_content/$name.html", "---\nsitemap: 5\n$values---\nText")?
         }
         // This file has two pages with the same values
@@ -623,6 +631,30 @@ test "an item of the site data sitemap is a path or a complete address" {
         ("https://example.com\\a", ""),
     ] {
         std.r#test.assert_eq_str(url, sitemap_item_loc("https://example.com", url) ?? "", address)
+    }
+}
+
+test "an address of more than 2,048 characters is not in the sitemap and gives a warning" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-sitemap-long")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        for dir in ["_content", "_data"] { std.sys.Fs.make_dir_all("$root/$dir")? }
+        std.sys.write_text("$root/bouze.yml", "site: { url: 'https://ü.io' }\n")?
+        // The first address has 2,048 bytes, and the second one has 2,049. In the third one, byte 80 is in the middle of a letter.
+        std.sys.write_text("$root/_data/sitemap.json", "[\"/${"a".repeat(2034)}\", \"/${"b".repeat(2035)}\", \"http://${"ü".repeat(40)}.io/${"b".repeat(2048)}\"]")?
+        for quiet in [false, true] {
+            provide { std.sys.Stdio.Capture } {
+                let opts = BuildOptions.default()
+                opts.source_dir = root.clone()
+                opts.quiet = quiet
+                let _ = run_build(opts)?
+                let printed = std.sys.Stdio.Capture.stderr_text()?
+                assert printed.contains("warn: 'http://${"ü".repeat(36)}...' is left out of the sitemap: its url is longer than 2048 characters\n") == !quiet
+            }
+            let text = std.sys.Fs.read_text("$root/_site/sitemap.xml")?
+            assert text.contains("<loc>https://ü.io/${"a".repeat(2034)}</loc>") && !text.contains("bbb")
+        }
     }
 }
 
