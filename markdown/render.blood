@@ -102,32 +102,7 @@ priv fn try_extract_raw_region_line(line: str) -> Option<(str, str)> {
     if end < 2u64 || raw[end - 1u64] != RAW_REGION_MARKER {
         return .None
     }
-    let pos: u64 = 0u64
-    while pos < end {
-        let b = raw[pos]
-        if b == ' ' || b == '\t' || b == '>' {
-            pos = pos + 1u64
-            continue
-        }
-        if b == RAW_REGION_MARKER {
-            break
-        }
-        // Check unordered list marker (`- `, `* `, `+ `)
-        if (b == '-' || b == '*' || b == '+') && pos + 1u64 < end && (raw[pos + 1u64] == ' ' || raw[pos + 1u64] == '\t') {
-            pos = pos + 2u64
-            continue
-        }
-        // Check ordered list marker (`1. `, `1) `)
-        let d = pos
-        while d < end && d - pos < 9u64 && raw[d] >= '0' && raw[d] <= '9' {
-            d = d + 1u64
-        }
-        if d > pos && d + 1u64 < end && (raw[d] == '.' || raw[d] == ')') && (raw[d + 1u64] == ' ' || raw[d + 1u64] == '\t') {
-            pos = d + 2u64
-            continue
-        }
-        return .None
-    }
+    let pos = skip_container_markers(line)
     if pos + 2u64 > end || raw[pos] != RAW_REGION_MARKER {
         return .None
     }
@@ -147,6 +122,36 @@ priv fn try_extract_raw_region_line(line: str) -> Option<(str, str)> {
     }
     let prefix = if pos > 0u64 { line[0..pos].clone() } else { "" }
     .Some((move prefix, buf.to_str() ?? ""))
+}
+
+/// Offset of the text after the indentation and the markers of quotes and list items (`>`, `-`, `*`, `+`, `1.`, `1)`).
+priv fn skip_container_markers(line: str) -> u64 {
+    let end = line.len()
+    let pos: u64 = 0
+    while pos < end {
+        let b = line.byte(pos)
+        if b == ' ' || b == '\t' || b == '>' {
+            pos = pos + 1
+            continue
+        }
+        let marker = pos
+        if b == '-' || b == '*' || b == '+' {
+            marker = pos + 1
+        } else {
+            while marker < end && marker - pos < 9 && line.byte(marker) >= '0' && line.byte(marker) <= '9' {
+                marker = marker + 1
+            }
+            if marker == pos || marker == end || (line.byte(marker) != '.' && line.byte(marker) != ')') {
+                return pos
+            }
+            marker = marker + 1
+        }
+        if marker >= end || (line.byte(marker) != ' ' && line.byte(marker) != '\t') {
+            return pos
+        }
+        pos = marker + 1
+    }
+    pos
 }
 
 /// Strip outer `<p>...</p>` when `html` is a single paragraph (matching Douze's `TagRendering.Inline`).
@@ -203,7 +208,7 @@ pub fn render_bouze_markdown_with_sources(
     let restored = if !needs_md_preprocess(src, opts.math.enabled) {
         normalize_md_html(render_markdown_basic(src))
     } else {
-        let placeholders: Vec<str> = []
+        let placeholders: Vec<Placeholder> = []
         let footnotes = Footnotes { defs: [], refs: [] }
         let tabs_url = if !opts.tabs.url.is_empty() {
             vpath_dir(opts.tabs.url)
@@ -218,18 +223,13 @@ pub fn render_bouze_markdown_with_sources(
             "/assets/math/math.0257f140.css"
         }
 
-        let preprocessed = preprocess_md_blocks(
-            src,
-            opts,
-            tabs_url,
-            math_css_url,
-            mut has_tabs,
-            mut has_math,
-            mut placeholders,
-            mut footnotes,
-        )
+        let preprocessed = preprocess_md_blocks(src, opts, tabs_url, mut has_tabs, mut placeholders, mut footnotes)
         let html = restore_md_placeholders(render_markdown_basic(preprocessed), placeholders)
-        raw_region_strip_markers(normalize_md_html(write_footnotes(html, footnotes)))
+        let with_notes = write_footnotes(html, footnotes)
+        if opts.math.enabled {
+            with_notes = link_math_css(with_notes, math_css_url, mut has_math)
+        }
+        raw_region_strip_markers(normalize_md_html(with_notes))
     }
 
     // Rewrite relative links (`href`, `src`, `poster`) in rendered HTML using O(1) `sources_map`
@@ -261,19 +261,61 @@ priv fn normalize_md_html(html: str) -> str {
     s
 }
 
-priv fn add_placeholder(mut placeholders: Vec<str>, move html: str, block: bool) -> str {
-    let idx = placeholders.len()
-    placeholders.push(move html)
-    if block {
-        "\n<!--DZMD_BLK_${idx}-->\n"
-    } else {
-        "DZMD_INL_${idx}_END"
-    }
+/// HTML that the Markdown parser does not read. A mark in the Markdown text keeps its place.
+priv struct Placeholder {
+    pub html: str,
+    /// The Markdown text that an inline mark replaces, or "" for a block. It comes back if the mark is in code or in an
+    /// address.
+    pub source: str,
 }
 
-priv fn add_placeholder_indented(mut placeholders: Vec<str>, move html: str, indent: u64) -> str {
+/// The place of an inline mark in the HTML of the Markdown parser.
+priv enum MarkPlace {
+    Text
+    Code
+    Html
+    Address
+}
+
+priv fn add_placeholder(mut placeholders: Vec<Placeholder>, move html: str) -> str {
     let idx = placeholders.len()
-    placeholders.push(move html)
+    placeholders.push(Placeholder { html: move html, source: "" })
+    "\n<!--DZMD_BLK_${idx}-->\n"
+}
+
+/// Add the HTML for `source` and return its inline mark. The mark is the index between two character references
+/// for U+FDD0 and U+FDD1, which Unicode reserves for internal use. The Markdown parser writes a character reference in
+/// a different form in text, code, HTML, and addresses, so `read_inline_mark` can tell the place of the mark.
+priv fn add_inline_placeholder(mut placeholders: Vec<Placeholder>, move html: str, move source: str) -> str {
+    let idx = placeholders.len()
+    placeholders.push(Placeholder { html: move html, source: move source })
+    "&#64976;${idx}&#64977;"
+}
+
+/// Read the inline mark that starts at `at`: its place, its index, and the offset after it.
+priv fn read_inline_mark(html: str, at: u64) -> Option<(MarkPlace, u64, u64)> {
+    let (place, open, close) = if html.byte(at) == '%' {
+        (MarkPlace.Address, "%EF%B7%90", "%EF%B7%91")
+    } else if eq_bytes_at(html, at, "&amp;") {
+        (MarkPlace.Code, "&amp;#64976;", "&amp;#64977;")
+    } else if html.byte(at) == '&' {
+        (MarkPlace.Html, "&#64976;", "&#64977;")
+    } else {
+        (MarkPlace.Text, "\u{FDD0}", "\u{FDD1}")
+    }
+    if !eq_bytes_at(html, at, open) {
+        return .None
+    }
+    let .Some((idx, after)) = parse_placeholder_idx(html, at + open.len()) else { return .None }
+    if !eq_bytes_at(html, after, close) {
+        return .None
+    }
+    .Some((place, idx, after + close.len()))
+}
+
+priv fn add_placeholder_indented(mut placeholders: Vec<Placeholder>, move html: str, indent: u64) -> str {
+    let idx = placeholders.len()
+    placeholders.push(Placeholder { html: move html, source: "" })
     if indent == 0 {
         "\n<!--DZMD_BLK_${idx}-->\n"
     } else {
@@ -296,6 +338,7 @@ priv fn parse_placeholder_idx(s: str, start: u64) -> Option<(u64, u64)> {
             val = val * 10u64 + (b - '0').to_u64()
             digits = digits + 1
             i = i + 1
+            if digits > 9u64 { return .None }
         } else {
             break
         }
@@ -317,32 +360,36 @@ priv fn eq_bytes_at(s: str, start: u64, lit: str) -> bool {
     true
 }
 
-/// Single-pass O(N) placeholder restoration (replaces `<p><!--DZMD_BLK_i--></p>`, `<!--DZMD_BLK_i-->`,
-/// and `DZMD_INL_i_END` while skipping `DZMD_INL_` inside `<code>`/`<pre>` so literal text in code is preserved).
-priv fn restore_md_placeholders(html: str, placeholders: Vec<str>) -> str {
+/// Single-pass O(N) placeholder restoration: replaces `<p><!--DZMD_BLK_i--></p>` and `<!--DZMD_BLK_i-->` with their
+/// HTML, and each inline mark with its HTML or, in code, tags, comments, and addresses, with its Markdown text.
+priv fn restore_md_placeholders(html: str, placeholders: Vec<Placeholder>) -> str {
     if placeholders.is_empty() {
         return html.clone()
     }
     let n = html.len()
     let extra: u64 = 0
     for p in placeholders {
-        extra = extra + p.len()
+        extra = extra + p.html.len()
     }
     let out = std.bytes.Bytes.with_capacity(n + extra)
     let code_depth: u64 = 0
     let pre_depth: u64 = 0
+    // Start of the last tag, and the end of the last tag or comment that we read
+    let tag: Option<u64> = .None
+    let tag_end: u64 = 0
+    let tags_end = true
     let i: u64 = 0
     let seg: u64 = 0
 
     while i < n {
         let b = html.byte(i)
-        if b == '<' {
+        if b == '<' && i >= tag_end {
             // 1. `<p><!--DZMD_BLK_i--></p>`
             if i + 25 <= n && eq_bytes_at(html, i, "<p><!--DZMD_BLK_") {
                 if parse_placeholder_idx(html, i + 16) is .Some((idx, after_d)) {
                     if eq_bytes_at(html, after_d, "--></p>") && idx < placeholders.len() {
                         if i > seg { out.push_str(html[seg..i]) }
-                        out.push_str(placeholders[idx])
+                        out.push_str(placeholders[idx].html)
                         i = after_d + 7
                         seg = i
                         continue
@@ -354,14 +401,20 @@ priv fn restore_md_placeholders(html: str, placeholders: Vec<str>) -> str {
                 if parse_placeholder_idx(html, i + 13) is .Some((idx, after_d)) {
                     if eq_bytes_at(html, after_d, "-->") && idx < placeholders.len() {
                         if i > seg { out.push_str(html[seg..i]) }
-                        out.push_str(placeholders[idx])
+                        out.push_str(placeholders[idx].html)
                         i = after_d + 3
                         seg = i
                         continue
                     }
                 }
             }
-            // Track <code> and <pre> depth so inline placeholder sentinels inside code blocks are never corrupted
+            if eq_bytes_at(html, i, "<!--") {
+                let close: Option<u64> = try { html.find_from("-->", i + 4)? }
+                tag_end = close ?? n
+                tag = .None
+            } else if i + 1 < n && (std.text.is_ascii_alpha(html.byte(i + 1)) || html.byte(i + 1) == '/' || html.byte(i + 1) == '!' || html.byte(i + 1) == '?') {
+                tag = .Some(i)
+            }
             if match_html_open_tag_ci(html, i, "code") {
                 code_depth = code_depth + 1
             } else if match_html_open_tag_ci(html, i, "pre") {
@@ -371,18 +424,26 @@ priv fn restore_md_placeholders(html: str, placeholders: Vec<str>) -> str {
             } else if i + 6 <= n && html.byte(i + 1) == '/' && eq_ascii_ci_slice(html, i + 2, i + 5, "pre") && pre_depth > 0 {
                 pre_depth = pre_depth - 1
             }
-        } else if b == 'D' && code_depth == 0 && pre_depth == 0 {
-            // 3. `DZMD_INL_i_END`
-            if i + 14 <= n && eq_bytes_at(html, i, "DZMD_INL_") {
-                if parse_placeholder_idx(html, i + 9) is .Some((idx, after_d)) {
-                    if eq_bytes_at(html, after_d, "_END") && idx < placeholders.len() {
-                        if i > seg { out.push_str(html[seg..i]) }
-                        out.push_str(placeholders[idx])
-                        i = after_d + 4
-                        seg = i
-                        continue
-                    }
+        } else if b == '&' || b == '%' || b == 0xEFu8 {
+            // 3. Inline marks
+            if read_inline_mark(html, i) is .Some((place, idx, after)) && idx < placeholders.len() && !placeholders[idx].source.is_empty() {
+                if i > seg { out.push_str(html[seg..i]) }
+                if tag is .Some(lt) && tags_end {
+                    // After a tag that does not end, read the rest as text
+                    if find_html_tag_end(html, lt) is .Some(gt) { tag_end = gt } else { tags_end = false }
+                    tag = .None
                 }
+                let source = placeholders[idx].source
+                let in_text = i >= tag_end && code_depth == 0 && pre_depth == 0
+                match place {
+                    .Text => out.push_str(if in_text { placeholders[idx].html.clone() } else { html_encode(source) })
+                    .Html => out.push_str(if in_text { placeholders[idx].html } else { source })
+                    .Code => out.push_str(html_encode(source))
+                    .Address => out.push_str(html_encode(encode_url(source)))
+                }
+                i = after
+                seg = i
+                continue
             }
         }
         i = i + 1
@@ -400,14 +461,14 @@ priv fn preprocess_md_blocks(
     src: str,
     opts: MarkdownOptions,
     tabs_url: str,
-    math_css_url: str,
     mut has_tabs: bool,
-    mut has_math: bool,
-    mut placeholders: Vec<str>,
+    mut placeholders: Vec<Placeholder>,
     mut footnotes: Footnotes,
 ) -> str {
     let lines = split_lines_keep_nl(src)
     let out = std.bytes.Bytes.with_capacity(src.len() + 128)
+    // True from a line that starts with a tag to the next empty line
+    let in_html = false
     let i: u64 = 0
 
     while i < lines.len() {
@@ -417,7 +478,7 @@ priv fn preprocess_md_blocks(
         // --- 0. Raw regions (`\x1E...\x1E`) produced by block shortcodes / `{% markdown %}` / `{% slot %}` ---
         if try_extract_raw_region_line(line) is .Some((prefix, decoded_html)) {
             let idx = placeholders.len()
-            placeholders.push(move decoded_html)
+            placeholders.push(Placeholder { html: move decoded_html, source: "" })
             if prefix.is_empty() {
                 out.push_str("\n<!--DZMD_BLK_${idx}-->\n")
             } else {
@@ -468,13 +529,7 @@ priv fn preprocess_md_blocks(
             }
             if opts.math.enabled && lang_low == "math" {
                 let mml = render_latex_to_mathml(code_text.trim(), true)
-                let prefix = if !has_math {
-                    has_math = true
-                    "<link rel=\"stylesheet\" href=\"${html_encode(math_css_url)}\">"
-                } else {
-                    ""
-                }
-                out.push_str(add_placeholder_indented(mut placeholders, "$prefix$mml", findent))
+                out.push_str(add_placeholder_indented(mut placeholders, "$MATH_MARK$mml", findent))
                 continue
             }
 
@@ -525,13 +580,7 @@ priv fn preprocess_md_blocks(
             }
             let latex = math_buf.to_str() ?? ""
             let mml = render_latex_to_mathml(latex.trim(), true)
-            let prefix = if !has_math {
-                has_math = true
-                "<link rel=\"stylesheet\" href=\"${html_encode(math_css_url)}\">"
-            } else {
-                ""
-            }
-            out.push_str(add_placeholder(mut placeholders, "$prefix$mml", true))
+            out.push_str(add_placeholder(mut placeholders, "$MATH_MARK$mml"))
             continue
         }
 
@@ -556,16 +605,13 @@ priv fn preprocess_md_blocks(
                 }
                 let inner_md = body_buf.to_str() ?? ""
                 if kind == "tabs" {
-                    let tabs_html = render_tabs_container(
-                        inner_md, label_raw, tabs_url, opts, math_css_url, mut has_tabs, mut has_math, mut footnotes,
-                    )
-                    out.push_str(add_placeholder(mut placeholders, move tabs_html, true))
+                    let tabs_html = render_tabs_container(inner_md, label_raw, tabs_url, opts, mut has_tabs, mut footnotes)
+                    out.push_str(add_placeholder(mut placeholders, move tabs_html))
                 } else {
                     let aside_html = render_aside_container(
-                        kind, label_raw, id_attr, inner_md, opts, tabs_url, math_css_url, mut has_tabs, mut has_math,
-                        mut footnotes,
+                        kind, label_raw, id_attr, inner_md, opts, tabs_url, mut has_tabs, mut footnotes,
                     )
-                    out.push_str(add_placeholder(mut placeholders, move aside_html, true))
+                    out.push_str(add_placeholder(mut placeholders, move aside_html))
                 }
                 continue
             }
@@ -600,9 +646,9 @@ priv fn preprocess_md_blocks(
                 }
                 let inner_md = body_buf.to_str() ?? ""
                 let aside_html = render_aside_container(
-                    mapped_kind, "", "", inner_md, opts, tabs_url, math_css_url, mut has_tabs, mut has_math, mut footnotes,
+                    mapped_kind, "", "", inner_md, opts, tabs_url, mut has_tabs, mut footnotes,
                 )
-                out.push_str(add_placeholder(mut placeholders, move aside_html, true))
+                out.push_str(add_placeholder(mut placeholders, move aside_html))
                 continue
             }
         }
@@ -654,15 +700,25 @@ priv fn preprocess_md_blocks(
         }
 
         // --- F. Normal line: handle inline math `$...$` & inline footnote refs `[^id]` ---
-        let processed_line = line.clone()
-        if opts.math.enabled && processed_line.contains("$") {
-            processed_line = preprocess_inline_math(processed_line, math_css_url, mut has_math, mut placeholders)
-        }
-        if processed_line.contains("[^") {
-            processed_line = preprocess_footnote_refs(processed_line, mut placeholders, mut footnotes)
-        }
-        out.push_str(processed_line)
+        let text = line.clone()
         i = i + 1
+        in_html = !trimmed.is_empty() && (in_html || trimmed.starts_with("<"))
+        if !in_html && !is_block_line(line[skip_container_markers(line)..line.len()]) && has_open_code_span(text) {
+            // The code span can end on a later line, so read the rest of the paragraph too
+            let in_quote = trimmed.starts_with(">")
+            let indented = is_indented(line)
+            while i < lines.len() && continues_paragraph(lines[i], in_quote) && (!indented || is_indented(lines[i])) {
+                text.push(lines[i])
+                i = i + 1
+            }
+        }
+        if opts.math.enabled && text.contains("$") {
+            text = preprocess_inline_math(text, mut placeholders)
+        }
+        if text.contains("[^") {
+            text = preprocess_footnote_refs(text, mut placeholders, mut footnotes)
+        }
+        out.push_str(text)
     }
 
     out.to_str() ?? src.clone()
@@ -675,9 +731,7 @@ priv fn render_aside_container(
     inner_md: str,
     opts: MarkdownOptions,
     tabs_url: str,
-    math_css_url: str,
     mut has_tabs: bool,
-    mut has_math: bool,
     mut footnotes: Footnotes,
 ) -> str {
     let default_title = if opts.aside.titles.obj_get(kind) is .Some(.Str(t)) && !t.is_empty() {
@@ -707,8 +761,8 @@ priv fn render_aside_container(
         aria_label = default_title.clone()
         title_html = html_encode(default_title)
     }
-    let sub_placeholders: Vec<str> = []
-    let sub_pre = preprocess_md_blocks(inner_md, opts, tabs_url, math_css_url, mut has_tabs, mut has_math, mut sub_placeholders, mut footnotes)
+    let sub_placeholders: Vec<Placeholder> = []
+    let sub_pre = preprocess_md_blocks(inner_md, opts, tabs_url, mut has_tabs, mut sub_placeholders, mut footnotes)
     let sub_html = restore_md_placeholders(render_markdown_basic(sub_pre), sub_placeholders)
     let tag = opts.aside.tag
     let cls = opts.aside.css_class
@@ -722,9 +776,7 @@ priv fn render_tabs_container(
     group: str,
     tabs_url: str,
     opts: MarkdownOptions,
-    math_css_url: str,
     mut has_tabs: bool,
-    mut has_math: bool,
     mut footnotes: Footnotes,
 ) -> str {
     let out = std.bytes.Bytes.new()
@@ -760,8 +812,8 @@ priv fn render_tabs_container(
                     }
                     body_buf.push_str(cur)
                 }
-                let sub_ph: Vec<str> = []
-                let sub_pre = preprocess_md_blocks(body_buf.to_str() ?? "", opts, tabs_url, math_css_url, mut has_tabs, mut has_math, mut sub_ph, mut footnotes)
+                let sub_ph: Vec<Placeholder> = []
+                let sub_pre = preprocess_md_blocks(body_buf.to_str() ?? "", opts, tabs_url, mut has_tabs, mut sub_ph, mut footnotes)
                 let sub_html = restore_md_placeholders(render_markdown_basic(sub_pre), sub_ph)
                 let id_part = if !id_attr.is_empty() { " id=\"${html_encode(id_attr)}\"" } else { "" }
                 out.push_str("<div$id_part class=\"douze-tabs__panel\">\n<div class=\"douze-tabs__label\">${html_encode(label)}</div>\n$sub_html</div>\n")
@@ -781,7 +833,7 @@ priv fn wrap_diagram_figure(fig_class: str, pre_class: str, svg: str, title: str
 }
 
 /// Find the end (exclusive) of a CommonMark backtick code span starting at `start` (where `s.byte(start) == '`'`).
-/// Returns `.Some(end_excl)` if a matching backtick run of the exact same length exists on this line, else `.None`.
+/// Returns `.Some(end_excl)` if a matching backtick run of the exact same length exists in `s`, else `.None`.
 priv fn find_code_span_end(s: str, start: u64) -> Option<u64> {
     let n = s.len()
     let k = start
@@ -810,19 +862,78 @@ priv fn find_code_span_end(s: str, start: u64) -> Option<u64> {
     .None
 }
 
-/// Find the `$` that closes the inline formula whose text starts at `start`.
+/// True if `line` has a run of backticks that no other run on the line closes.
+priv fn has_open_code_span(line: str) -> bool {
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == '`' {
+            let .Some(end) = find_code_span_end(line, i) else { return true }
+            i = end
+            continue
+        }
+        i = i + (if b == '\\' { 2u64 } else { 1u64 })
+    }
+    false
+}
+
+/// True if `text` is a heading, a table row, HTML, a raw region, or a definition such as `[^a]: Note`.
+/// A code span in such a block does not continue on the next line.
+priv fn is_block_line(text: str) -> bool {
+    if text.is_empty() {
+        return false
+    }
+    let first = text.byte(0)
+    first == '#' || first == '|' || first == '<' || first == RAW_REGION_MARKER || (first == '[' && text.contains("]:"))
+}
+
+/// True if `line` can continue the paragraph before it. The answer is false for each line that can start a different
+/// block: a code span that we do not find here gets its text back in `restore_md_placeholders`.
+priv fn continues_paragraph(line: str, in_quote: bool) -> bool {
+    let text = line.trim()
+    while in_quote && text.starts_with(">") {
+        text = text[1..text.len()].trim()
+    }
+    if text.is_empty() || is_block_line(text) || skip_container_markers(text) > 0 {
+        return false
+    }
+    if text.starts_with("```") || text.starts_with("~~~") || text.starts_with(":::") || text.starts_with("$$$$") {
+        return false
+    }
+    // A line such as `---` or `===` is a horizontal rule, or it makes a heading of the line before it
+    let first = text.byte(0)
+    let end: u64 = 0
+    while end < text.len() && (text.byte(end) == first || text.byte(end) == ' ') {
+        end = end + 1
+    }
+    end < text.len() || (first != '-' && first != '*' && first != '_' && first != '=')
+}
+
+/// True if `line` starts with four spaces, or with a tab after at most three spaces.
+priv fn is_indented(line: str) -> bool {
+    let i: u64 = 0
+    while i < line.len() && i < 4 && line.byte(i) == ' ' {
+        i = i + 1
+    }
+    i == 4 || (i < line.len() && line.byte(i) == '\t')
+}
+
+/// Find the `$` that closes the inline formula whose text starts at `start`. A formula ends on the line where it starts.
 /// This is the next `$` that is not escaped and not in a code span. If it comes after a space or before a digit,
 /// the opening `$` is part of a price, as in `$5 and $10` or `**$5** to **$10**`, and the result is `.None`.
 priv fn find_inline_math_end(line: str, start: u64) -> Option<u64> {
     let i = start
-    while i < line.len() {
+    while i < line.len() && line.byte(i) != '\n' {
         let b = line.byte(i)
-        if b == '\\' {
+        if b == '\\' && i + 1 < line.len() && line.byte(i + 1) != '\n' {
             i = i + 2
             continue
         }
         if b == '`' {
             if find_code_span_end(line, i) is .Some(span_end) {
+                if line[i..span_end].contains("\n") {
+                    return .None
+                }
                 i = span_end
                 continue
             }
@@ -842,7 +953,7 @@ priv fn find_inline_math_end(line: str, start: u64) -> Option<u64> {
     .None
 }
 
-priv fn preprocess_inline_math(line: str, math_css_url: str, mut has_math: bool, mut placeholders: Vec<str>) -> str {
+priv fn preprocess_inline_math(line: str, mut placeholders: Vec<Placeholder>) -> str {
     let out = std.bytes.Bytes.with_capacity(line.len())
     let i: u64 = 0
     while i < line.len() {
@@ -868,15 +979,8 @@ priv fn preprocess_inline_math(line: str, math_css_url: str, mut has_math: bool,
         }
         if b == '$' && i + 1 < line.len() && line.byte(i + 1) != '$' && line.byte(i + 1) != ' ' && line.byte(i + 1) != '\t' {
             if find_inline_math_end(line, i + 1) is .Some(end_pos) {
-                let latex = line[i + 1..end_pos].clone()
-                let mml = render_latex_to_mathml(latex, false)
-                let prefix = if !has_math {
-                    has_math = true
-                    "<link rel=\"stylesheet\" href=\"${html_encode(math_css_url)}\">"
-                } else {
-                    ""
-                }
-                out.push_str(add_placeholder(mut placeholders, "$prefix$mml", false))
+                let mml = render_latex_to_mathml(line[i + 1..end_pos], false)
+                out.push_str(add_inline_placeholder(mut placeholders, "$MATH_MARK$mml", line[i..end_pos + 1].clone()))
                 i = end_pos + 1
                 continue
             }
@@ -887,7 +991,19 @@ priv fn preprocess_inline_math(line: str, math_css_url: str, mut has_math: bool,
     out.to_str() ?? line.clone()
 }
 
-priv fn preprocess_footnote_refs(line: str, mut placeholders: Vec<str>, mut footnotes: Footnotes) -> str {
+/// Each formula starts with this mark in the HTML: U+FDD0 and U+FDD1, as in the inline marks.
+priv const MATH_MARK: str = "\u{FDD0}\u{FDD1}"
+
+/// Add the link to the style sheet before the first formula of the page, and remove the marks of the formulas.
+priv fn link_math_css(html: str, css_url: str, mut has_math: bool) -> str {
+    let first: Option<u64> = try { html.find(MATH_MARK)? }
+    let .Some(f) = first else { return html.clone() }
+    has_math = true
+    let link = "<link rel=\"stylesheet\" href=\"${html_encode(css_url)}\">"
+    "${html[0..f]}$link${html[f..html.len()].clone().replace(MATH_MARK, "")}"
+}
+
+priv fn preprocess_footnote_refs(line: str, mut placeholders: Vec<Placeholder>, mut footnotes: Footnotes) -> str {
     let out = std.bytes.Bytes.with_capacity(line.len())
     let i: u64 = 0
     while i < line.len() {
@@ -904,24 +1020,45 @@ priv fn preprocess_footnote_refs(line: str, mut placeholders: Vec<str>, mut foot
             i = k
             continue
         }
-        if i + 2 < line.len() && b == '[' && line.byte(i + 1) == '^' {
-            let close: Option<u64> = try { line.find_from("]", i + 2)? }
-            if close is .Some(cp) {
-                let fid = line[i + 2..cp].clone()
-                if !fid.is_empty() && !fid.contains(" ") {
-                    // `write_footnotes` replaces this mark: the number depends on the notes that follow
-                    let mark = "<!--DZMD_FN_${footnotes.refs.len()}-->"
-                    footnotes.refs.push(move fid)
-                    out.push_str(add_placeholder(mut placeholders, move mark, false))
-                    i = cp + 1
-                    continue
-                }
-            }
+        if b == '\\' && i + 1 < line.len() {
+            // The next character is escaped: `\[^a]` is not a reference
+            out.push_byte(b)
+            out.push_byte(line.byte(i + 1))
+            i = i + 2
+            continue
+        }
+        if b == '[' && read_footnote_label(line, i) is .Some(label) {
+            // `write_footnotes` replaces this mark: the number depends on the notes that follow
+            let mark = "<!--DZMD_FN_${footnotes.refs.len()}-->"
+            let end = i + label.len() + 3
+            footnotes.refs.push(move label)
+            out.push_str(add_inline_placeholder(mut placeholders, move mark, line[i..end].clone()))
+            i = end
+            continue
         }
         out.push_byte(b)
         i = i + 1
     }
     out.to_str() ?? line.clone()
+}
+
+/// The label of the reference `[^label]` at `at`. A label has no space and no bracket.
+priv fn read_footnote_label(text: str, at: u64) -> Option<str> {
+    if at + 1 >= text.len() || text.byte(at + 1) != '^' {
+        return .None
+    }
+    let end = at + 2
+    while end < text.len() {
+        let b = text.byte(end)
+        if b == ']' {
+            return if end > at + 2 { .Some(text[at + 2..end].clone()) } else { .None }
+        }
+        if b == '[' || b == ' ' || b == '\n' {
+            return .None
+        }
+        end = end + 1
+    }
+    .None
 }
 
 /// Footnotes of a page, also those in its asides and tabs: a page has one list of notes.

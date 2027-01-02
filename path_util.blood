@@ -233,6 +233,27 @@ pub fn normalize_url(url: str) -> str {
     }
 }
 
+/// Percent-encode the characters that an address cannot contain. The percent codes in `url` stay the same.
+pub fn encode_url(url: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(url.len() + 16)
+    for i in 0..url.len() {
+        let b = url.byte(i)
+        let keep = if b == '%' {
+            i + 2 < url.len() && std.text.is_ascii_hexdigit(url.byte(i + 1)) && std.text.is_ascii_hexdigit(url.byte(i + 2))
+        } else {
+            std.text.is_ascii_alnum(b) || (b > ' ' && b < 127u8 && !"\"<>[\\]^`{|}".contains(url[i..i + 1]))
+        }
+        if keep {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(std.enc.hex_digit_in(b.to_u64() >> 4, .Upper))
+            out.push_byte(std.enc.hex_digit_in(b.to_u64() & 15, .Upper))
+        }
+    }
+    out.to_str() ?? url.clone()
+}
+
 pub fn content_type_from_path(path: str) -> str {
     let ext = to_ascii_lower(vpath_ext(path))
     match ext {

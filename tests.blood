@@ -1135,6 +1135,75 @@ test "a price is not an inline formula" {
     assert mixed.html.split("<math>").len() == 5
 }
 
+test "formulas and footnotes in code, in addresses, and in comments stay text" {
+    let opts = MarkdownOptions.default()
+    opts.math.enabled = true
+    let ref = "<sup id=\"fnref:a\"><a href=\"#fn:a\" class=\"footnote-ref\">1</a></sup>"
+    let link = "<link rel=\"stylesheet\" href=\"/assets/math/math.0257f140.css\">"
+    let x = render_latex_to_mathml("x", false)
+    let cases: Vec<(str, str)> = [
+        // A code span on two and on three lines, in a list, in a quote, and with two backticks
+        ("`one $$x$$\ntwo [^a]` and[^a]", "<p><code>one $$x$$ two [^a]</code> and$ref</p>"),
+        ("`one $$x$$\ntwo [^a]\nthree [^b]` and[^a]", "<p><code>one $$x$$ two [^a] three [^b]</code> and$ref</p>"),
+        ("- `one $$x$$\n  two [^a]` and[^a]", "<li><code>one $$x$$ two [^a]</code> and$ref</li>"),
+        ("> `one $$x$$\n> two [^a]` and[^a]", "<p><code>one $$x$$ two [^a]</code> and$ref</p>"),
+        ("``one ` $$x$$\ntwo [^a]`` and[^a]", "<p><code>one ` $$x$$ two [^a]</code> and$ref</p>"),
+        // The `$$` in the code span does not open a formula that ends after the code span
+        ("`one\n$$x` and y$$[^a]", "<p><code>one $$x</code> and y$$$ref</p>"),
+        ("`one\n[two $$x` and y$$[^a]", "<p><code>one [two $$x</code> and y$$$ref</p>"),
+        ("`one\n**two** $$x` and y$$[^a]", "<p><code>one **two** $$x</code> and y$$$ref</p>"),
+        ("`one\n__two__ $$x` and y$$[^a]", "<p><code>one __two__ $$x</code> and y$$$ref</p>"),
+        ("`one\n2.5 $$x` and y$$[^a]", "<p><code>one 2.5 $$x</code> and y$$$ref</p>"),
+        // No other backtick closes the backtick
+        ("one ` $$x$$\ntwo[^a]", "<p>one ` $link$x\ntwo$ref</p>"),
+        ("one ` $$x$$[^a]\n\ntwo ` end", "<p>one ` $link$x$ref</p>\n<p>two ` end</p>"),
+        // A heading, a table row, and HTML do not continue on the next line
+        ("# one ` $$x$$\ntwo `[^a]", "<h1>one ` $link$x</h1>\n<p>two `$ref</p>"),
+        ("| ` $$x$$ |\n|---|\n| ` $$x$$ |\n\n[^a]", "<th>` $link$x</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>` $x</td>"),
+        ("<div>\n` $$x$$\n` < [^a]\n</div>", "<div>\n` $link$x\n` < $ref\n</div>"),
+        // These lines end the paragraph before them, and indented code ends at a line without indentation
+        ("` one\n***\n$$x$$ `[^a]", "<hr />\n<p>$link$x `$ref</p>"),
+        ("` one\n- $$x$$ `[^a]", "<li>$link$x `$ref</li>"),
+        ("` one\n---\n$$x$$ `[^a]", "<h2>` one</h2>\n<p>$link$x `$ref</p>"),
+        ("\t` one\ntwo $$x$$ `[^a]", "<p>two $link$x `$ref</p>"),
+        ("  \t` one\ntwo $$x$$ `[^a]", "<p>two $link$x `$ref</p>"),
+        // A formula ends on its line
+        ("$$a\\\nb$$ and $$x$$[^a]", "<p>$$a<br />\nb$$ and $link$x$ref</p>"),
+        ("$$a `b\nc` and $$x$$[^a]", "<p>$$a <code>b c</code> and $link$x$ref</p>"),
+        // Other code
+        ("And[^a]\n\n    echo $$x$$ > [^b]", "<pre><code>echo $$x$$ &gt; [^b]"),
+        ("<code>$$x$$ [^b]</code> and[^a]", "<code>$$x$$ [^b]</code> and$ref"),
+        ("And[^a]\n\n<pre>\n$$x$$ [^b]\n</pre>", "<pre>\n$$x$$ [^b]\n</pre>"),
+        // Addresses, titles, descriptions of images, attributes, and comments
+        ("[b](/x?p=$$1$$&q=[^b]) and[^a]", "<a href=\"/x?p=$$1$$&amp;q=%5B%5Eb%5D\">b</a> and$ref"),
+        ("[b](/x?p=$$5\\%$$) and[^a]", "<a href=\"/x?p=$$5%5C%25$$\">b</a> and$ref"),
+        ("[b](/%41?p=$$%41$$) and[^a]", "<a href=\"/%41?p=$$%41$$\">b</a> and$ref"),
+        ("[b](/x \"$$x$$ <[^b]\") and[^a]", "title=\"$$x$$ &lt;[^b]\">b</a> and$ref"),
+        ("![$$x$$ [^b]](/i.png) and[^a]", "alt=\"$$x$$ [^b]\" /> and$ref"),
+        ("<b title=\"a > $$x$$\">c</b><!-- $$x$$ [^b] --> and[^a]", "<b title=\"a > $$x$$\">c</b><!-- $$x$$ [^b] --> and$ref"),
+        // These texts are not references
+        ("[^a b], [^a[b], [^] and[^a]", "<p>[^a b], [^a[b], [^] and$ref</p>"),
+        ("\\[^a] and \\\\[^a]", "<p>[^a] and \\$ref</p>"),
+        ("\\`[^a]`", "<p>`$ref`</p>"),
+    ]
+    for c in cases {
+        let html = render_bouze_markdown("${c.0}\n\n[^a]: Note", "", ScopeSet.empty(), opts).html
+        assert html.contains(c.1)
+        assert !html.contains("DZMD") && !html.contains("6497")
+    }
+
+    // Text that looks like a mark. The aside has the number 0.
+    let marks = render_bouze_markdown("> [!NOTE]\n> A\n\n\\&#64976; &#64976;0&#64977; `&#64976;0&#64977;` &#64976;99999999999999999999&#64977; <!--DZMD_MATH-->$$x$$", "", ScopeSet.empty(), opts).html
+    assert marks.ends_with("<p>&amp;#64976; \u{FDD0}0\u{FDD1} <code>&amp;#64976;0&amp;#64977;</code> \u{FDD0}99999999999999999999\u{FDD1} <!--DZMD_MATH-->$link$x</p>\n")
+
+    // The link to the style sheet comes before the first formula of the page, and only if the page has a formula
+    let out = render_bouze_markdown("`a\n$$x$$`\n\nb $$x$$\n\n> [!NOTE]\n> $$x$$", "", ScopeSet.empty(), opts)
+    assert out.has_math
+    assert out.html.starts_with("<p><code>a $$x$$</code></p>\n<p>b $link$x</p>")
+    assert out.html.split(link).len() == 2
+    assert !render_bouze_markdown("`a\n$$x$$`", "", ScopeSet.empty(), opts).has_math
+}
+
 test "paginate evaluates liquid tags in title/description and shares hrefs/pages via PaginationSet" {
     provide { std.tasks.PoolTasks } {
         let items: Vec<Node> = []
