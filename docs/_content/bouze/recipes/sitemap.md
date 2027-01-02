@@ -54,7 +54,7 @@ steps:
     uses: write
 ```
 
-For a project site hosted under a subpath (such as `_content/my-docs/`), set `output: my-docs/sitemap.xml` and `robots: false`.
+For a project site hosted under a subpath (such as `_content/my-docs/`), set `output: my-docs/sitemap.xml` and `robots: false`. If `site.url` has a path, such as `https://example.com/docs`, the step writes no `robots.txt`, because search engines read this file only at the root of a host.
 
 ## Excluding pages
 

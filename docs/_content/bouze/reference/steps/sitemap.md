@@ -16,7 +16,7 @@ The step emits only its generated files, so [write](write.md) must depend on bot
 
 ## What it does
 
-- Requires `site.url` in `bouze.yml` (or `url` in `_data/site.yml`) so all `<loc>` entries are absolute URLs.
+- Requires `site.url` in `bouze.yml` (or `url` in `_data/site.yml`) so all `<loc>` entries are absolute URLs. The address starts with `http://` or `https://`, and it has no `?` or `#`. If both files have an address, the step uses the one in `_data/site.yml`, as templates do.
 - Only lists `.html` files located under the directory of `with.output` (for example `output: docs/sitemap.xml` lists only pages under `/docs/`).
 - Strips trailing `index.html` from page URLs and sorts `<url>` entries lexicographically by `<loc>`.
 - Writes percent codes for the characters that an address cannot contain. The page `/two words/` is `https://example.com/two%20words/` in the sitemap.
@@ -38,6 +38,8 @@ Allow: /
 
 Sitemap: https://example.com/sitemap.xml
 ```
+
+Search engines read `robots.txt` only at the root of a host. If `site.url` has a path, such as `https://example.com/docs`, the step writes no `robots.txt`. Add the line with the address of the sitemap to the `robots.txt` of the host.
 
 ### `<lastmod>` resolution
 
@@ -106,6 +108,7 @@ A sitemap can have no more than 50,000 addresses and 50 MB. For a larger site, t
 
 ```text
 error: step 'sitemap' needs 'site.url' to write absolute sitemap URLs
+error: step 'sitemap' needs an absolute 'site.url', such as 'https://example.com' or 'https://example.com/docs', not 'example.com'
 error: 'skip' of step 'sitemap' must be a string or list of strings
 error: sitemap: 'priority' in 'sitemap' of '/_content/pricing.md' must be a number from 0 to 1
 error: sitemap: unknown key 'freq' in 'sitemap' of '/_content/pricing.md'; expected 'lastmod', 'changefreq' or 'priority'

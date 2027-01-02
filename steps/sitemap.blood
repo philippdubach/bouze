@@ -41,17 +41,7 @@ pub fn run_sitemap_step_groups(
     } else {
         GlobSet.empty()
     }
-
-    let site_url = ctx.site.url.clone()
-    if site_url.is_empty() {
-        if scopes.resolve_dotted(Metadata.new("/"), "site.url", .None) is .Some(.Str(u)) {
-            site_url = u
-        }
-    }
-    if site_url.is_empty() {
-        fail err("step '${def.name}' needs 'site.url' to write absolute sitemap URLs")
-    }
-    let site_root = if site_url.ends_with("/") { site_url[0..site_url.len() - 1].clone() } else { site_url }
+    let site_root = sitemap_site_root(def, scopes, ctx)?
 
     let has_sitemap = false
     let has_robots = false
@@ -103,12 +93,25 @@ pub fn run_sitemap_step_groups(
         has_sitemap = !outputs.is_empty()
     }
 
-    if emit_robots && has_sitemap && !has_robots {
+    // Search engines read `robots.txt` only at the root of a host. The text `https://example.com` has two slashes.
+    if emit_robots && has_sitemap && !has_robots && std.bytes.count_byte(site_root, '/') == 2 {
         let robots_txt = "User-agent: *\nAllow: /\n\nSitemap: $site_root${encode_url_path(out_path)}\n"
         outputs.push(VirtualFile.from_text("/robots.txt", "", robots_txt, Metadata.new("/"), .None))
     }
 
     StepResult.files_only(move outputs)
+}
+
+/// The address of the site without a `/` at its end.
+priv fn sitemap_site_root(def: StepDefinition, scopes: ScopeSet, ctx: BuildContext) -> str fails { BouzeError } {
+    let url = resolve_site_url(scopes, Metadata.new("/"), .None, ctx)
+    if url.is_empty() {
+        fail err("step '${def.name}' needs 'site.url' to write absolute sitemap URLs")
+    }
+    if web_address(url) is .Some(address) && !url.contains("?") && !url.contains("#") {
+        return if address.ends_with("/") { address[0..address.len() - 1].clone() } else { address }
+    }
+    fail err("step '${def.name}' needs an absolute 'site.url', such as 'https://example.com' or 'https://example.com/docs', not '$url'")
 }
 
 /// The data of the folders that have a value for the sitemap.
@@ -631,6 +634,44 @@ test "an item of the site data sitemap is a path or a complete address" {
         ("https://example.com\\a", ""),
     ] {
         std.r#test.assert_eq_str(url, sitemap_item_loc("https://example.com", url) ?? "", address)
+    }
+}
+
+test "the address of the site is complete, and only a site at the root of its host gets robots.txt" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-sitemap-address")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        for dir in ["_content", "_data"] { std.sys.Fs.make_dir_all("$root/$dir")? }
+        std.sys.write_text("$root/_content/a.html", "Text")?
+        let needs_address = "step 'sitemap' needs an absolute 'site.url', such as 'https://example.com' or 'https://example.com/docs', not"
+        for (url, data_url, address, robots, error) in [
+            ("https://example.com", "", "https://example.com/a/", true, ""),
+            ("http://example.com:81/", "", "http://example.com:81/a/", true, ""),
+            ("https://example.com/my docs/", "", "https://example.com/my%20docs/a/", false, ""),
+            // The data file wins over `bouze.yml`, as in templates
+            ("https://example.com", "https://data.example.com/", "https://data.example.com/a/", true, ""),
+            ("", "", "", false, "step 'sitemap' needs 'site.url' to write absolute sitemap URLs"),
+            ("example.com", "", "", false, "$needs_address 'example.com'"),
+            ("https://example.com ", "", "", false, "$needs_address 'https://example.com '"),
+            ("ftp://example.com", "", "", false, "$needs_address 'ftp://example.com'"),
+            ("https:///docs", "", "", false, "$needs_address 'https:///docs'"),
+            ("https://example.com/?a=1", "", "", false, "$needs_address 'https://example.com/?a=1'"),
+            ("https://example.com/#a", "", "", false, "$needs_address 'https://example.com/#a'"),
+        ] {
+            std.sys.write_text("$root/bouze.yml", "site: { url: '$url', output: 'out ${url.len()} ${data_url.len()}' }\nsteps:\n  data: { inputs: '_data/**', uses: data, with: { scope: site } }\n  pages: { needs: data, inputs: '_content/**', uses: frontmatter }\n  permalink: { needs: pages, uses: permalink, with: { root: _content } }\n  sitemap: { needs: permalink, uses: sitemap }\n  write: { needs: sitemap, uses: write }\n")?
+            std.sys.write_text("$root/_data/site.yml", "url: '$data_url'\n")?
+            let opts = BuildOptions.default()
+            opts.source_dir = root.clone()
+            opts.quiet = true
+            let message = if try { run_build(opts)? } is .Err(e) { e.msg.clone() } else { "" }
+            std.r#test.assert_eq_str(url, message, error)
+            if error.is_empty() {
+                let out = "$root/out ${url.len()} ${data_url.len()}"
+                assert std.sys.Fs.read_text("$out/sitemap.xml")?.contains("<loc>$address</loc>")
+                assert std.sys.Fs.exists("$out/robots.txt")? == robots
+            }
+        }
     }
 }
 
