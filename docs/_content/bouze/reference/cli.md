@@ -42,7 +42,7 @@ error: unknown command 'watch'; expected 'build', 'serve', 'help', 'version' or 
 | `--serve` | — | Alias for the `serve` subcommand. |
 | `--print-workflow` | `false` | Print the resolved effective workflow as YAML and exit without building. |
 | `--no-cache` | `false` | Accepted as a no-op (Bouze always runs clean in-memory builds). |
-| `--plain` | `false` | Plain non-interactive output for CI logs. |
+| `--plain` | `false` | No effect. Without `--quiet`, Bouze always prints one line for each step. |
 | `-q`, `--quiet` | `false` | Suppress per-step progress output; print errors only. |
 | `-v`, `--verbose` | `false` | Accepted as a no-op. |
 | `-h`, `--help` | — | Show usage information and exit with code `0`. |
@@ -83,8 +83,8 @@ The [frontmatter](steps/frontmatter.md) step drops pages with `draft: true` or a
 ## Examples
 
 ```bash
-# Build a site cleanly with plain CI output
-bouze -s docs --plain
+# Build the site in the folder docs
+bouze -s docs
 
 # Build with a fixed build date and 4 workers
 bouze -s my-blog -o dist --date 2026-12-27 -p 4

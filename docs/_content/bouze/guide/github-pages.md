@@ -53,7 +53,7 @@ jobs:
           echo "$HOME/.bouze/bin" >> "$GITHUB_PATH"
 
       - name: Build docs
-        run: bouze -s docs --no-cache --plain
+        run: bouze -s docs
 
       - uses: actions/configure-pages@v6
 

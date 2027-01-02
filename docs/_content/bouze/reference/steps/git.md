@@ -22,7 +22,7 @@ Place `git` right after [frontmatter](frontmatter.md) and before [collect](colle
 | `page.created` | Author date of the file's earliest commit (UTC), or the file's modification time if untracked. |
 | `page.commit` | Full 40-character commit hash of the newest commit (absent if untracked). |
 | `page.uncommitted` | `true` if the file is modified, staged, or untracked in `git status`, or if the site is outside a Git repository; `false` otherwise. |
-| `page.authors` | List of `{ name, commits }` sorted by `commits` descending, then `name` ascending, filtered by `ignore-authors`. |
+| `page.authors` | List of `{ name, commits }` sorted by `commits` descending, then `name` ascending, filtered by `ignore-authors`. With `email-hash: true`, each author also has `email_hash`. |
 
 ```liquid
 {% if page.uncommitted %}
@@ -39,14 +39,23 @@ Place `git` right after [frontmatter](frontmatter.md) and before [collect](colle
 
 Bouze queries the repository once per build using `git rev-parse`, `git status --porcelain -uall`, and a single `git log` invocation scoped to the source folder (`--no-renames`), rather than spawning a Git process per page.
 
-If `git` is unavailable or the source directory is not inside a Git repository, every matched page gracefully receives `page.uncommitted: true`, empty `page.authors`, and its file modification time for `page.updated` / `page.created`.
+If `git` is unavailable or the source directory is not inside a Git repository, every matched page gracefully receives `page.uncommitted: true`, empty `page.authors`, and its file modification time for `page.updated` / `page.created`. With `required: true`, the build stops.
 
 ## Options
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `ignore-authors` | string or list of strings | `["*[bot]"]` | Names or email addresses to leave out of `page.authors`, in uppercase or lowercase. `*` matches any text. All other characters, such as `[` and `?`, match only themselves. `[]` keeps all authors. |
+| `ignore-commits` | string or list of strings | none | Hashes of commits that have no effect on the dates, `page.commit`, and `page.authors`. The start of a hash is sufficient. Put each hash in quotation marks, because `1234567` is a number. A file that has only these commits is like an untracked file. |
 | `date` | `created` or `updated` | none | Copies `page.created` or `page.updated` into `page.date` (affecting default collection sort order when front matter has no `date`). |
+| `email-hash` | boolean | `false` | Set to `true` to add `email_hash` to each author in `page.authors`. This is the SHA-256 value of the email address in lowercase. Services such as Gravatar use it to find a picture. |
+| `required` | boolean | `false` | Set to `true` to stop the build if the site is not in a Git repository, or if `git` is not available. |
+
+## Errors
+
+```text
+error: step 'git': git repository required but none found for '.'
+```
 
 ## Continuous integration
 

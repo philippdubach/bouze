@@ -50,7 +50,7 @@ Pass named arguments to override defaults per feed (for example a topic-specific
 {{ collections.release | feed: "rss", title: "Releases", url: "/releases/", limit: 50, content: "excerpt" }}
 ```
 
-Set `content: "none"` to omit entry summaries/excerpts.
+Set `content: "full"` for the full text of each Markdown page, or `content: "none"` for only the `description` of each page.
 
 ## 4. Advertise the feed in `<head>`
 

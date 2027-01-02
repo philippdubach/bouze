@@ -358,7 +358,7 @@ Bouze builds an inverted tag index (`RelatedIndex`) once during `uses: collect`,
 
 ```liquid
 {{ collections.post | feed: "rss" }}
-{{ collections.post | feed: "atom", title: "My Blog", limit: 25 }}
+{{ collections.post | feed: "atom", title: "My Blog", limit: 25, content: "full" }}
 {{ collections.post | feed: "json", content: "none" }}
 ```
 
@@ -367,7 +367,7 @@ Generates a complete feed document from a collection, sorted newest-first by `da
 | Named argument | Default | Meaning |
 | --- | --- | --- |
 | `limit` | `20` | Maximum number of entries. |
-| `content` | `"excerpt"` | `"excerpt"` includes item excerpts; `"none"` omits body/summary content. |
+| `content` | `"excerpt"` | `"excerpt"` gives the [excerpt](#excerpt) of each page. `"full"` gives the full text of each Markdown page. `"none"` gives only the `description`. |
 | `title` | `site.title` | Feed title. |
 | `description` | `site.description` | Feed description / subtitle. |
 | `language` | `site.language` | Feed language code (for example `en`). |
@@ -375,6 +375,8 @@ Generates a complete feed document from a collection, sorted newest-first by `da
 | `url` | `"/"` | Home page path relative to `site.url`. |
 
 Requires `site.url` in `bouze.yml` or `url` in `_data/site.yml`. Each entry reads `title`, `date`, `updated`, `guid`, `tags`, and `description` from the page's data.
+
+Bouze makes the full text from the Markdown source of the page. It does the same for the excerpt if the page has no `description`. Thus Liquid code and containers such as `:::note` are plain text in the feed, and relative links stay relative. For a page that is not a Markdown file, the feed has only the `description`.
 
 ## Navigation filters
 

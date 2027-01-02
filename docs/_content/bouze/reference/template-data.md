@@ -28,7 +28,7 @@ Undefined names resolve to `nil`. Front matter keys are open-ended: Bouze only i
 | `page.created` | [git](steps/git.md) | Author date of the file's earliest commit (UTC), or the file's modification time if uncommitted. |
 | `page.commit` | [git](steps/git.md) | Full 40-character SHA of the file's most recent commit (absent if never committed). |
 | `page.uncommitted` | [git](steps/git.md) | `true` if the file has uncommitted changes or is untracked; `false` otherwise. |
-| `page.authors` | [git](steps/git.md) | List of `{ name, commits }` sorted by `commits` descending, then `name` ascending (excluding `ignore-authors`). |
+| `page.authors` | [git](steps/git.md) | List of `{ name, commits }` sorted by `commits` descending, then `name` ascending (excluding `ignore-authors`). With `email-hash: true`, each author also has `email_hash`. |
 | `page.heading` | [headings](steps/headings.md) | Plain text of the page's first `<h1>`, when present. |
 
 ```liquid
