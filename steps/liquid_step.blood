@@ -159,7 +159,12 @@ priv fn process_liquid_file(
             f.metadata.set(e.key, e.value.clone())
         }
     }
-    f.text = move rendered.output
+    f.text = if is_md && scopes.resolve_bool(f.metadata, "markdown") == .Some(false) {
+        // The `markdown` step removes the marks of raw regions, but it does not change this page
+        raw_region_strip_markers(rendered.output)
+    } else {
+        move rendered.output
+    }
 }
 
 test "each source file with the extension .liquid is a template" {
@@ -250,6 +255,25 @@ test "strict stops the build for an undefined variable and not for a missing pro
                 .Err(e) => "error: ${e.msg}"
             }
             assert "$body: $result" == "$body: $expected"
+        }
+    }
+}
+
+test "the HTML of a tag stays as it is, also in a page with markdown: false" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-tag-html")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/_content")?
+        for (setting, page, html) in [("true", "index.html", "<p><em>a</em></p>\n"), ("false", "index.md", "*a*\n\n")] {
+            // Without the marks, the `markdown` step reads the line after the empty line as Markdown
+            std.sys.write_text("$root/_content/$setting.md", "---\nmarkdown: $setting\n---\n*a*\n\n{% markdown %}b\n\n    c\n\n    *d*{% endmarkdown %}\n")?
+            let opts = BuildOptions.default()
+            opts.source_dir = root.clone()
+            opts.quiet = true
+            let _ = run_build(opts)?
+            let tag = "<p>b</p>\n<pre><code>c\n\n*d*\n</code></pre>\n"
+            std.r#test.assert_eq_str(page, std.sys.Fs.read_text("$root/_site/$setting/$page")?, "$html$tag")
         }
     }
 }
