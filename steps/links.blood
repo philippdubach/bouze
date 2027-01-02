@@ -201,16 +201,9 @@ pub fn check_links_validate_groups(
     []
 }
 
-/// The error of a step for a list of broken links. It shows the first 10.
+/// The error of a step for a list of broken links.
 pub fn broken_links_error(step: str, links: Vec<str>) -> BouzeError {
-    let preview = if links.len() > 10 {
-        let first10: Vec<str> = []
-        for i in 0..10 { first10.push(links[i].clone()) }
-        "${std.text.join(first10, "\n")}\n... and ${links.len() - 10} more broken link(s)"
-    } else {
-        std.text.join(links, "\n")
-    }
-    err("$step: ${links.len()} broken link(s):\n$preview")
+    err("$step: ${links.len()} broken link(s):\n${first_messages(links, "broken link(s)")}")
 }
 
 priv fn is_ignored_link(url: str, pats: Vec<str>, gs: GlobSet) -> bool {

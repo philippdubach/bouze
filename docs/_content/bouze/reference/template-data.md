@@ -143,7 +143,7 @@ Set on HTML pages by [links](steps/links.md):
 | `markdown` | [markdown](steps/markdown.md) | `false` skips Markdown conversion for the file. |
 | `layout` | [layout](steps/layout.md) | Layout filename inside `_includes/`. |
 | `search` | [minisearch](steps/minisearch.md) | `false` excludes the page from the search index. |
-| `sitemap`, `noindex`, `robots`, `redirect` | [sitemap](steps/sitemap.md) | Excludes the page from `sitemap.xml` when `sitemap: false`, `noindex: true`, `robots` contains `noindex`/`none`, or `redirect` is non-empty. |
+| `sitemap`, `noindex`, `robots`, `redirect` | [sitemap](steps/sitemap.md) | Excludes the page from `sitemap.xml` when `sitemap: false`, `noindex: true`, `robots` has the rule `noindex` or `none`, or `redirect` is non-empty. A mapping in `sitemap` sets the [values of the page](steps/sitemap.md#values-of-a-page). These keys also work in the data of a folder. |
 | `lastmod`, `updated` | [sitemap](steps/sitemap.md), [`feed`](liquid.md#feed) | Last modification timestamp. |
 | `title`, `description`, `keywords`, `guid` | [minisearch](steps/minisearch.md), [`feed`](liquid.md#feed), [`excerpt`](liquid.md#excerpt) | Page title, summary/excerpt fallback, search keywords, and feed entry ID. |
 

@@ -1,6 +1,6 @@
 ---
 title: Add a sitemap and robots.txt
-description: Automatically generate sitemap.xml with lastmod timestamps and a matching robots.txt file.
+description: Generate sitemap.xml and robots.txt, leave pages out, and set the values of a page.
 liquid: false
 ---
 
@@ -82,6 +82,19 @@ The option `skip` leaves pages out by their output path. Use it for pages from o
 ## Accurate `<lastmod>` dates
 
 `sitemap` picks the first available date from `lastmod`, `updated`, `page.updated` (from [`uses: git`](../reference/steps/git.md)), or `date`. Adding `uses: git` gives every page an accurate commit timestamp in `sitemap.xml` without touching front matter.
+
+## Change frequency and priority
+
+```yaml title="_content/pricing.md"
+---
+title: Pricing
+sitemap:
+  changefreq: monthly
+  priority: 0.8
+---
+```
+
+To set the same values for all pages of a folder, write the key `sitemap` in the data file of the folder.
 
 ## Related
 

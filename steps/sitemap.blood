@@ -1,8 +1,11 @@
 namespace bouze
 
-priv struct SitemapRow {
+/// An entry of the sitemap. The file does not get the values that are empty.
+priv struct SitemapEntry {
     pub loc: str,
     pub lastmod: str,
+    pub changefreq: str,
+    pub priority: str,
 }
 
 /// `uses: sitemap`: generates `sitemap.xml` (at `with.output`, default `sitemap.xml`) and optional `robots.txt`
@@ -57,7 +60,8 @@ pub fn run_sitemap_step_groups(
     let outputs: Vec<VirtualFile> = []
 
     if !has_sitemap {
-        let rows: Vec<SitemapRow> = []
+        let entries: Vec<SitemapEntry> = []
+        let errors: Vec<str> = []
         let not_found_idx = "${folder}404/index.html"
         for dep_i in dep_indices {
             for f in step_files[dep_i] {
@@ -65,7 +69,8 @@ pub fn run_sitemap_step_groups(
                 if !f.path.starts_with(folder) { continue }
                 if f.path.ends_with("/404.html") || f.path == not_found_idx { continue }
                 if !skip.is_empty() && skip.is_match(f.path) { continue }
-                if scopes.resolve_bool(f.metadata, "sitemap") == .Some(false) { continue }
+                let values = page_sitemap_values(scopes, f.metadata)
+                if values == .Bool(false) { continue }
                 if scopes.resolve_bool(f.metadata, "noindex") == .Some(true) { continue }
                 if f.metadata.has_own("redirect") {
                     if f.metadata.get_own("redirect") is .Some(.Str(r)) && !r.is_empty() { continue }
@@ -78,28 +83,20 @@ pub fn run_sitemap_step_groups(
                 }
 
                 let loc = "$site_root${encode_url_path(normalize_url(f.path))}"
-                let lastmod = resolve_sitemap_lastmod(f.metadata)
-                rows.push(SitemapRow { loc, lastmod })
+                let entry = SitemapEntry { loc, lastmod: resolve_sitemap_lastmod(f.metadata), changefreq: "", priority: "" }
+                if !values.is_null() && values != .Bool(true) {
+                    set_sitemap_values(mut entry, values, "'sitemap' of '${f.name()}'", mut errors)
+                }
+                entries.push(move entry)
             }
         }
+        if !errors.is_empty() {
+            fail err("sitemap: ${first_messages(distinct_strs(errors), "error(s)")}")
+        }
 
-        rows.sort_by { a, b => cmp_str(a.loc, b.loc) }
-
-        if !rows.is_empty() {
-            let xml_buf = std.bytes.Bytes.with_capacity(rows.len() * 110 + 128)
-            xml_buf.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
-            xml_buf.push_str("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
-            for r in rows {
-                xml_buf.push_str("<url><loc>")
-                xml.escape_text(mut xml_buf, r.loc)
-                xml_buf.push_str("</loc>")
-                if !r.lastmod.is_empty() {
-                    xml_buf.push_str("<lastmod>${r.lastmod}</lastmod>")
-                }
-                xml_buf.push_str("</url>\n")
-            }
-            xml_buf.push_str("</urlset>\n")
-            outputs.push(VirtualFile.from_text(out_path, "", xml_buf.to_str() ?? "", Metadata.new(folder), .None))
+        entries.sort_by { a, b => cmp_str(a.loc, b.loc) }
+        if !entries.is_empty() {
+            outputs.push(VirtualFile.from_text(out_path, "", sitemap_xml(entries), Metadata.new(folder), .None))
             has_sitemap = true
         }
     }
@@ -110,6 +107,77 @@ pub fn run_sitemap_step_groups(
     }
 
     StepResult.files_only(move outputs)
+}
+
+/// The value of `sitemap` in a page, or else in the data of its folder.
+priv fn page_sitemap_values(scopes: ScopeSet, meta: Metadata) -> Node {
+    if meta.get_own("sitemap") is .Some(own) {
+        return own
+    }
+    find_folder_val(scopes.folders, meta.directory, "sitemap") ?? .Null
+}
+
+/// Set the values of an entry from a mapping. `place` is the name of the mapping in the errors.
+priv fn set_sitemap_values(mut entry: SitemapEntry, values: Node, place: str, mut errors: Vec<str>) {
+    let .Obj(pairs) = values else {
+        errors.push("$place must be 'true', 'false' or a mapping")
+        return
+    }
+    for pair in pairs {
+        match pair.key {
+            "lastmod" => {
+                if pair.value.as_date() is .Some(date) {
+                    entry.lastmod = format_sitemap_dt(date)
+                } else {
+                    errors.push("'lastmod' in $place must be a date, such as 2026-01-31")
+                }
+            }
+            "changefreq" => {
+                let value: str = if pair.value is .Str(s) { s.clone() } else { "" }
+                match value {
+                    "always" | "hourly" | "daily" | "weekly" | "monthly" | "yearly" | "never" => entry.changefreq = move value
+                    _ => errors.push("'changefreq' in $place must be always, hourly, daily, weekly, monthly, yearly or never")
+                }
+            }
+            "priority" => {
+                let value = pair.value.as_f64() ?? -1.0
+                if value >= 0.0 && value <= 1.0 {
+                    entry.priority = priority_text(value)
+                } else {
+                    errors.push("'priority' in $place must be a number from 0 to 1")
+                }
+            }
+            other => errors.push("unknown key '$other' in $place; expected 'lastmod', 'changefreq' or 'priority'")
+        }
+    }
+}
+
+/// A number from 0 to 1 with one to four decimals.
+priv fn priority_text(value: f64) -> str {
+    // `-0.0` is zero, too
+    if value == 0.0 { return "0.0" }
+    let text = std.text.fmt_f64_fixed(value, 4)
+    let end = text.len()
+    while end > 3 && text.byte(end - 1) == '0' { end = end - 1 }
+    text[0..end].clone()
+}
+
+/// The XML of the entries.
+priv fn sitemap_xml(entries: Vec<SitemapEntry>) -> str {
+    let out = std.bytes.Bytes.with_capacity(entries.len() * 110 + 128)
+    out.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+    out.push_str("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
+    for e in entries {
+        out.push_str("<url><loc>")
+        xml.escape_text(mut out, e.loc)
+        out.push_str("</loc>")
+        if !e.lastmod.is_empty() { out.push_str("<lastmod>${e.lastmod}</lastmod>") }
+        if !e.changefreq.is_empty() { out.push_str("<changefreq>${e.changefreq}</changefreq>") }
+        if !e.priority.is_empty() { out.push_str("<priority>${e.priority}</priority>") }
+        out.push_str("</url>\n")
+    }
+    out.push_str("</urlset>\n")
+    out.to_str() ?? ""
 }
 
 /// Resolve lastmod from `lastmod`, `updated`, `page.updated`, or `date` without cloning `page` objects.
@@ -200,5 +268,106 @@ test "the option skip and the value of sitemap leave pages out" {
                 assert text.split("<url>").len() == addresses.split(" ").len() + 1
             }
         }
+    }
+}
+
+test "the values of a page in the sitemap come from its front matter or from its folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-sitemap-values")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/_content/docs")?
+        std.sys.write_text("$root/bouze.yml", "site: { url: 'https://example.com' }\n")?
+        std.sys.write_text("$root/_content/docs/docs.yml", "sitemap: { changefreq: yearly, priority: 0.3 }\n")?
+        let pages = [
+            ("a", "sitemap: { lastmod: 2026-03-01, changefreq: monthly, priority: 0.8 }", "<lastmod>2026-03-01</lastmod><changefreq>monthly</changefreq><priority>0.8</priority>"),
+            ("b", "sitemap: { lastmod: '2026-03-01T10:30:00+02:00' }", "<lastmod>2026-03-01T08:30:00Z</lastmod>"),
+            ("c", "updated: 2026-02-02\r\nsitemap: { priority: 1 }", "<lastmod>2026-02-02</lastmod><priority>1.0</priority>"),
+            ("d", "sitemap:\r\n  priority: 0\r\n  changefreq: always", "<lastmod>2025-12-31</lastmod><changefreq>always</changefreq><priority>0.0</priority>"),
+            ("docs/a", "title: Folder", "<lastmod>2025-12-31</lastmod><changefreq>yearly</changefreq><priority>0.3</priority>"),
+            ("docs/b", "sitemap: { changefreq: daily }", "<lastmod>2025-12-31</lastmod><changefreq>daily</changefreq>"),
+            ("docs/c", "sitemap: true", "<lastmod>2025-12-31</lastmod>"),
+        ]
+        for (name, values, _) in pages {
+            std.sys.write_text("$root/_content/$name.html", "---\r\ndate: 2025-12-31\r\n$values\r\n---\r\nText\r\n")?
+        }
+        let opts = BuildOptions.default()
+        opts.source_dir = root.clone()
+        opts.quiet = true
+        let _ = run_build(opts)?
+        let text = std.sys.Fs.read_text("$root/_site/sitemap.xml")?
+        for (name, _, values) in pages {
+            assert text.contains("<url><loc>https://example.com/$name/</loc>$values</url>\n")
+        }
+    }
+}
+
+test "a wrong value of sitemap gives an error with the correct values" {
+    for (values, xml, error) in [
+        ("lastmod: 2026-03-01", "2026-03-01", ""),
+        ("lastmod: May 5", "", "'lastmod' in X must be a date, such as 2026-01-31"),
+        ("lastmod: 2026-02-31", "", "'lastmod' in X must be a date, such as 2026-01-31"),
+        ("lastmod:", "", "'lastmod' in X must be a date, such as 2026-01-31"),
+        ("changefreq: always", "always", ""),
+        ("changefreq: hourly", "hourly", ""),
+        ("changefreq: daily", "daily", ""),
+        ("changefreq: weekly", "weekly", ""),
+        ("changefreq: monthly", "monthly", ""),
+        ("changefreq: yearly", "yearly", ""),
+        ("changefreq: never", "never", ""),
+        ("changefreq: often", "", "'changefreq' in X must be always, hourly, daily, weekly, monthly, yearly or never"),
+        ("changefreq: [daily]", "", "'changefreq' in X must be always, hourly, daily, weekly, monthly, yearly or never"),
+        ("changefreq: Daily", "", "'changefreq' in X must be always, hourly, daily, weekly, monthly, yearly or never"),
+        ("priority: 0.25", "0.25", ""),
+        ("priority: '0.5'", "0.5", ""),
+        ("priority: 1", "1.0", ""),
+        ("priority: 0.30", "0.3", ""),
+        ("priority: 0.1001", "0.1001", ""),
+        ("priority: 0.99996", "1.0", ""),
+        ("priority: 1e-30", "0.0", ""),
+        ("priority: -0.0", "0.0", ""),
+        ("priority: 2", "", "'priority' in X must be a number from 0 to 1"),
+        ("priority: -0.1", "", "'priority' in X must be a number from 0 to 1"),
+        ("priority: .nan", "", "'priority' in X must be a number from 0 to 1"),
+        ("priority: high", "", "'priority' in X must be a number from 0 to 1"),
+        ("freq: daily", "", "unknown key 'freq' in X; expected 'lastmod', 'changefreq' or 'priority'"),
+        ("no", "", "X must be 'true', 'false' or a mapping"),
+        ("0.5", "", "X must be 'true', 'false' or a mapping"),
+        ("[daily]", "", "X must be 'true', 'false' or a mapping"),
+    ] {
+        let entry = SitemapEntry { loc: "", lastmod: "", changefreq: "", priority: "" }
+        let errors: Vec<str> = []
+        set_sitemap_values(mut entry, parse_yaml(values)?, "X", mut errors)
+        assert "${entry.lastmod}${entry.changefreq}${entry.priority}" == xml
+        assert std.text.join(errors, "\n") == error
+    }
+}
+
+test "an incorrect value of sitemap stops the build, and the error names the pages" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-sitemap-errors")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/_content/docs")?
+        std.sys.write_text("$root/bouze.yml", "site: { url: 'https://example.com' }\nsteps:\n  pages: { inputs: '_content/**', uses: frontmatter }\n  permalink: { needs: pages, uses: permalink, with: { root: _content } }\n  paginate: { needs: permalink, uses: paginate }\n  sitemap: { needs: paginate, uses: sitemap, with: { skip: 'skipped/**' } }\n")?
+        // These pages are not in the sitemap, so their values give no error
+        for (name, values) in [("404", ""), ("skipped", ""), ("a", "noindex: true\n"), ("b", "robots: none\n"), ("c", "redirect: /new/\n")] {
+            std.sys.write_text("$root/_content/$name.html", "---\nsitemap: 5\n$values---\nText")?
+        }
+        // This file has two pages with the same values
+        std.sys.write_text("$root/_content/a list.html", "---\nn: [1, 2]\npagination: { data: n, size: 1 }\nsitemap: { priority: 2, changefreq: often }\n---\nText")?
+        let opts = BuildOptions.default()
+        opts.source_dir = root.clone()
+        opts.quiet = true
+        let first = "sitemap: 'priority' in 'sitemap' of '/_content/a list.html' must be a number from 0 to 1\n'changefreq' in 'sitemap' of '/_content/a list.html' must be always, hourly, daily, weekly, monthly, yearly or never"
+        assert try { run_build(opts)? } is .Err(a) && a.msg == first
+        for i in 10..22 {
+            std.sys.write_text("$root/_content/docs/$i.html", "---\nsitemap: 1\n---\nText")?
+        }
+        let others = ""
+        for i in 10..18 {
+            others = "$others\n'sitemap' of '/_content/docs/$i.html' must be 'true', 'false' or a mapping"
+        }
+        assert try { run_build(opts)? } is .Err(b) && b.msg == "$first$others\n... and 4 more error(s)"
     }
 }

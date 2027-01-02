@@ -47,6 +47,13 @@ pub fn file_place(path: str, line: u64, col: u64) -> str {
     }
 }
 
+/// The first 10 lines of a list of messages, and the number of the others. `what` is the name of the messages.
+pub fn first_messages(messages: Vec<str>, what: str) -> str {
+    let shown = std.num.min(messages.len(), 10)
+    let text = std.text.join(messages.view_of()[0..shown].to_vec(), "\n")
+    if shown == messages.len() { text } else { "$text\n... and ${messages.len() - shown} more $what" }
+}
+
 /// Find the line of `source` that became line `line` of `text`. The second value is true if the two lines are the same. Liquid
 /// does not change the lines before the first tag and after the last tag. A line between two tags has no result.
 pub fn find_source_line(source: str, text: str, line: u64) -> Option<(u64, bool)> {

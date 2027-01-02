@@ -1,6 +1,6 @@
 ---
 title: sitemap
-description: Generates sitemap.xml with absolute URLs and optional lastmod timestamps, plus an optional robots.txt file.
+description: Generates sitemap.xml with absolute URLs and optional values for each page, plus an optional robots.txt file.
 liquid: false
 ---
 
@@ -23,7 +23,7 @@ The step emits only its generated files, so [write](write.md) must depend on bot
 - Excludes:
   - 404 pages (`*/404.html` and `<output-dir>/404/index.html`)
   - Pages whose output path matches `skip`
-  - Pages where `sitemap: false` resolves through metadata scopes
+  - Pages with `sitemap: false` in their front matter or in the data of their folder. `sitemap: true` or a [mapping](#values-of-a-page) in a page wins over the `false` of its folder.
   - Pages where `noindex: true` resolves through metadata scopes
   - Pages whose `robots` metadata contains `noindex` or `none` (case-insensitive)
   - Pages with a non-empty `redirect` key in their own metadata
@@ -39,14 +39,37 @@ Sitemap: https://example.com/sitemap.xml
 
 ### `<lastmod>` resolution
 
-For each page, `<lastmod>` is populated from the first valid date found in the page's own metadata:
+For each page, `<lastmod>` is the first valid date in this list:
 
-1. `lastmod`
-2. `updated`
-3. `page.updated` (set by [git](git.md))
-4. `date`
+1. `lastmod` in the [mapping `sitemap`](#values-of-a-page) of the page or of its folder
+2. `lastmod` in the front matter
+3. `updated` in the front matter
+4. `page.updated` (set by [git](git.md))
+5. `date` in the front matter
 
 `page.date` (filesystem modification time) is intentionally ignored so CI checkouts do not mark every page as modified on every build. Pure UTC dates at `00:00:00` emit `YYYY-MM-DD`; full timestamps emit RFC 3339 UTC (`YYYY-MM-DDTHH:MM:SSZ`).
+
+### Values of a page
+
+The key `sitemap` in the front matter of a page, or in the data of its folder, can be a mapping:
+
+```yaml title="_content/pricing.md"
+---
+title: Pricing
+sitemap:
+  lastmod: 2026-03-01
+  changefreq: monthly
+  priority: 0.8
+---
+```
+
+| Key | Value |
+| --- | --- |
+| `lastmod` | A date |
+| `changefreq` | `always`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`, or `never` |
+| `priority` | A number from 0 to 1. The sitemap shows no more than four decimals. |
+
+If a page and its folder each have a mapping, Bouze uses only the mapping of the page. An unknown key or an incorrect value stops the build. Bouze does not check the values of a page that is not in the sitemap.
 
 ## Options
 
@@ -61,7 +84,11 @@ For each page, `<lastmod>` is populated from the first valid date found in the p
 ```text
 error: step 'sitemap' needs 'site.url' to write absolute sitemap URLs
 error: 'skip' of step 'sitemap' must be a string or list of strings
+error: sitemap: 'priority' in 'sitemap' of '/_content/pricing.md' must be a number from 0 to 1
+error: sitemap: unknown key 'freq' in 'sitemap' of '/_content/pricing.md'; expected 'lastmod', 'changefreq' or 'priority'
 ```
+
+The step checks all pages before it stops the build. The error shows the first 10 messages.
 
 ## Example
 
