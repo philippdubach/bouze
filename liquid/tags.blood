@@ -686,7 +686,7 @@ priv fn render_include_markdown_tag(
             DouzeFilters(scopes, meta, fallback, ctx),
             DouzeTemplateLoader(ctx),
             DouzeClock(ctx.build_date.unix_sec),
-            DouzeTags(scopes, meta, fallback, ctx, shared_opts, page_path, resolved, true, inc_fences, sources_map),
+            DouzeTags(scopes, meta, fallback, ctx, shared_opts, page_path, file_source_path, true, inc_fences, sources_map),
         } {
             try { liquid.render_with_host(sub_tmpl, shared_opts, mut sub_ctx)? } catch {
                 e => fail liquid.Error.new(.Render, include_markdown_message(e, ctx, resolved, fm.line_offset, prot_body, inc_fences))

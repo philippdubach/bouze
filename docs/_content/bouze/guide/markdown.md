@@ -74,7 +74,16 @@ When an upstream [`collect`](../reference/steps/collect.md) step runs after [`pe
 Read the [Workflows guide](workflows.md#step-fields) or inspect [built-in steps](../reference/steps/index.md).
 ```
 
-Bouze rewrites relative `href`, `src`, and `poster` URLs to their resolved output URLs (preserving `?query` and `#fragment` suffixes) so links work both in source viewers like GitHub and on the built website.
+Bouze changes relative addresses in `href`, `src`, `srcset`, `poster`, and `data-src` into the addresses of the files in the output. The query and the fragment stay the same. The links then work in source viewers like GitHub and on the built website.
+
+If a name contains a space, put the address in angle brackets, or write `%20`:
+
+```markdown
+![The harbor](<my photo.png>)
+![The harbor](my%20photo.png)
+```
+
+See [Links](../reference/steps/markdown.md#links).
 
 ## Diagrams, charts, and math
 

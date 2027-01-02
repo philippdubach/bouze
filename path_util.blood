@@ -233,6 +233,49 @@ pub fn normalize_url(url: str) -> str {
     }
 }
 
+/// The address of a file path. In a path, `%`, `#`, and `?` are parts of a name, so they get percent codes too.
+pub fn encode_url_path(path: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(path.len() + 16)
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if std.text.is_ascii_alnum(b) || (b > ' ' && b < 127u8 && !"%\"<>[\\]^`{|}#?".contains(path[i..i + 1])) {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(std.enc.hex_digit_in(b.to_u64() >> 4, .Upper))
+            out.push_byte(std.enc.hex_digit_in(b.to_u64() & 15, .Upper))
+        }
+    }
+    out.to_str() ?? path.clone()
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') }
+    else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10u8) }
+    else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10u8) }
+    else { .None }
+}
+
+/// Decode the percent codes of an address. The text stays the same if the result is not UTF-8.
+pub fn url_percent_decode(s: str) -> str {
+    if !s.contains("%") { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' && i + 2 < s.len() {
+            if hex_val(s.byte(i + 1)) is .Some(hi) && hex_val(s.byte(i + 2)) is .Some(lo) {
+                out.push_byte((hi << 4u8) | lo)
+                i = i + 3
+                continue
+            }
+        }
+        out.push_byte(b)
+        i = i + 1
+    }
+    out.to_str() ?? s.clone()
+}
+
 pub fn content_type_from_path(path: str) -> str {
     let ext = to_ascii_lower(vpath_ext(path))
     match ext {
@@ -327,4 +370,21 @@ test "vpath helpers" {
     assert vpath_ext("/a/feed.xml.liquid") == ".liquid"
     assert vpath_stem("/a/feed.xml.liquid") == "feed.xml"
     assert vpath_relative_url("/douze/install/index.html", "/douze/guide/install/") == "../guide/install/"
+}
+
+test "percent codes in addresses" {
+    for (path, address) in [
+        ("", ""),
+        ("/two words/zürich", "/two%20words/z%C3%BCrich"),
+        ("/100%/c#/what?/a%20b", "/100%25/c%23/what%3F/a%2520b"),
+        ("/<a>\"[b]\"^`{|}\\\t\u{7F}", "/%3Ca%3E%22%5Bb%5D%22%5E%60%7B%7C%7D%5C%09%7F"),
+        ("/c++/it's/r&d/a=b/(1)!*,;:@$~_.-", "/c++/it's/r&d/a=b/(1)!*,;:@$~_.-"),
+    ] {
+        assert encode_url_path(path) == address
+        assert url_percent_decode(address) == path
+    }
+    assert url_percent_decode("/%c3%a9") == "/é"
+    for text in ["%", "%2", "%zz", "100%", "%FF", "%C3 %A9"] {
+        assert url_percent_decode(text) == text
+    }
 }

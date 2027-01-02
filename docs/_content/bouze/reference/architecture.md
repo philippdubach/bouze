@@ -62,7 +62,8 @@ bouze/
 │   ├── blocks.blood        # Markdown parser: paragraphs, lists, tables, and other blocks
 │   ├── inlines.blood       # Markdown parser: links, emphasis, and other elements in the text of a block
 │   ├── html.blood          # HTML of the parsed Markdown
-│   ├── render.blood        # Markdown preprocessor (alerts, asides, tabs, math, fences, links)
+│   ├── links.blood         # Addresses in HTML, and the relative links of Markdown pages
+│   ├── render.blood        # Markdown preprocessor (alerts, asides, tabs, math, fences)
 │   ├── graphviz.blood      # Pure-Blood DOT layout & SVG emitter
 │   ├── charts.blood        # Declarative YAML bar/line/area chart SVG emitter
 │   └── mathml.blood        # LaTeX-to-MathML wrapper

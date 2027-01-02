@@ -25,11 +25,27 @@ For each matching non-binary file:
    - Inline SVG rendering for `mermaid` (`mermaid: true`), `dot`/`graphviz` (`graphviz: true`), and YAML `chart` (`charts: true`) fences.
    - Build-time LaTeX-to-MathML conversion for `$...$`, `$$...$$`, and `math` fences when `markdown.math` is enabled, injecting the math stylesheet once per page that uses math.
    - Code fence metadata preservation: info strings after the language (such as `title="bouze.yml" {1,3-5}`) are stored in `data-meta="..."` on `<code>` for downstream [check-code](check-code.md) and [highlight](highlight.md) steps.
-3. **Relative link rewriting** — when an upstream [collect](collect.md) step published `collections:sources`, relative `href`, `src`, and `poster` attributes pointing to source `.md` pages or co-located assets are rewritten to their resolved output URLs (preserving `?query` and `#fragment` suffixes).
+3. **Relative link rewriting** — when an upstream [collect](collect.md) step published `collections:sources`, relative links to `.md` files and assets become the addresses of these files. See [Links](#links).
 4. **Extension rename** — changes the virtual file path from `.md` to `.html` so downstream HTML steps (`headings`, `check-code`, `highlight`, `layout`, `links`) match it.
 5. **Conditional asset emission** — if at least one page used tabs and `markdown.tabs.output` is set, emits `tabs.css` and `tabs.js`; if at least one page used math and `markdown.math.output` is set, emits `math.0257f140.css`, `stix-two-math.03f1adf3.woff2`, and `stix-two-math.LICENSE.txt`.
 
 A Markdown page whose `permalink` produced a non-`.md` path (such as `/feed.xml`) is not matched by `**/*.md` and skips conversion automatically.
+
+## Links
+
+The step decodes a relative address, finds the file, and writes the address of the file in the output. The query and the fragment stay the same.
+
+| In the page `_content/docs/a.md` | Result |
+| --- | --- |
+| `[x](b.md#install)` | `/docs/b/#install` |
+| `[x](zürich.md)` | `/docs/z%C3%BCrich/` |
+| `[x](<two words.md>)` or `[x](two%20words.md)` | `/docs/two%20words/` |
+| `[x](c%23.md)` for the file `c#.md` | `/docs/c%23/` |
+| `![x](<my photo.png>)` | `/docs/my%20photo.png` |
+
+In HTML, the step changes `href`, `src`, `poster`, `data-src`, and each address in `srcset`. It also changes the HTML of tags, shortcodes, and included files. All addresses start from the folder of the page, also in an included file.
+
+These addresses stay the same: paths from the root (`/a.png`), addresses with a scheme or a host (`mailto:`, `//host/a.png`), fragments (`#part`), folders (`../usage/`), and paths with a backslash.
 
 ## Options
 

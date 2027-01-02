@@ -1,0 +1,267 @@
+namespace bouze
+
+/// The offsets of the name and of the value of an attribute. The value is empty if the attribute has none.
+priv struct HtmlAttr {
+    pub name_start: u64,
+    pub name_end: u64,
+    pub value_start: u64,
+    pub value_end: u64,
+    /// The offset where the next attribute can start.
+    pub next: u64,
+}
+
+/// The first attribute of `html` from `at` to the end of the tag at `end`.
+priv fn next_html_attr(html: str, at: u64, end: u64) -> Option<HtmlAttr> {
+    let tag: view str = html[0..end]
+    let name_start = std.text.skip_bytes(tag, at) { b => std.text.is_ascii_space(b) || b == '/' }
+    if name_start >= end {
+        return .None
+    }
+    let name_end = std.text.skip_bytes(tag, name_start + 1) { b => !std.text.is_ascii_space(b) && b != '=' && b != '/' }
+    let equals = std.text.skip_bytes(tag, name_end) { b => std.text.is_ascii_space(b) }
+    if equals >= end || tag.byte(equals) != '=' {
+        return .Some(HtmlAttr { name_start, name_end, value_start: equals, value_end: equals, next: equals })
+    }
+    let value_start = std.text.skip_bytes(tag, equals + 1) { b => std.text.is_ascii_space(b) }
+    let quote = if value_start < end { tag.byte(value_start) } else { 0u8 }
+    if quote == '"' || quote == '\'' {
+        value_start = value_start + 1
+        let value_end = std.text.skip_bytes(tag, value_start) { b => b != quote }
+        return .Some(HtmlAttr { name_start, name_end, value_start, value_end, next: std.num.min(value_end + 1, end) })
+    }
+    let value_end = std.text.skip_bytes(tag, value_start) { b => !std.text.is_ascii_space(b) }
+    .Some(HtmlAttr { name_start, name_end, value_start, value_end, next: value_end })
+}
+
+/// The offsets of the addresses in a `srcset` value from `start` to `end`, such as `a.png 1x, b.png 2x`.
+pub fn srcset_urls(html: str, start: u64, end: u64) -> Vec<(u64, u64)> {
+    let urls: Vec<(u64, u64)> = []
+    let i = start
+    while i < end {
+        while i < end && (std.text.is_ascii_space(html.byte(i)) || html.byte(i) == ',') {
+            i = i + 1
+        }
+        let url_start = i
+        while i < end && !std.text.is_ascii_space(html.byte(i)) {
+            i = i + 1
+        }
+        let url_end = i
+        while url_end > url_start && html.byte(url_end - 1) == ',' {
+            url_end = url_end - 1
+        }
+        if url_end > url_start {
+            urls.push((url_start, url_end))
+        }
+        // Without a comma directly after the address, a size such as `2x` follows
+        if url_end == i {
+            while i < end && html.byte(i) != ',' {
+                i = i + 1
+            }
+        }
+    }
+    urls
+}
+
+/// The offsets of the addresses in a tag. `start` is the offset after its `<`, and `end` is the offset of its `>`.
+priv fn html_tag_urls(html: str, start: u64, end: u64) -> Vec<(u64, u64)> {
+    let urls: Vec<(u64, u64)> = []
+    let at = start
+    while next_html_attr(html, at, end) is .Some(a) {
+        for name in ["href", "src", "poster", "data-src"] {
+            if eq_ascii_ci_slice(html, a.name_start, a.name_end, name) {
+                urls.push((a.value_start, a.value_end))
+            }
+        }
+        if eq_ascii_ci_slice(html, a.name_start, a.name_end, "srcset") {
+            for u in srcset_urls(html, a.value_start, a.value_end) {
+                urls.push((u.0, u.1))
+            }
+        }
+        at = a.next
+    }
+    urls
+}
+
+/// Change the addresses in the attributes `href`, `src`, `poster`, `data-src`, and `srcset` of the tags in `html`.
+/// `change` gets each address as the HTML has it. It returns the new text, or `.None` to keep the address.
+/// The result is `.None` if no address changes.
+pub fn rewrite_html_urls(html: str, change: |str| -> Option<str>) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let copied: u64 = 0
+    let n = html.len()
+    let i: u64 = 0
+    while i < n {
+        let lt_opt: Option<u64> = try { html.find_from("<", i)? }
+        let .Some(lt) = lt_opt else { break }
+        if html.matches_at(lt, "<!--") {
+            let close: Option<u64> = try { html.find_from("-->", lt + 4)? }
+            i = if close is .Some(c) { c + 3 } else { n }
+            continue
+        }
+        if lt + 1 >= n || !std.text.is_ascii_alpha(html.byte(lt + 1)) {
+            i = lt + 1
+            continue
+        }
+        let .Some(gt) = find_html_tag_end(html, lt) else { break }
+        i = gt + 1
+        for u in html_tag_urls(html, lt + 1, gt) {
+            if change(html[u.0..u.1].clone()) is .Some(url) {
+                out.push_str(html[copied..u.0])
+                out.push_str(url)
+                copied = u.1
+            }
+        }
+        for name in ["script", "style", "textarea"] {
+            if match_html_open_tag_ci(html, lt, name) {
+                i = skip_html_raw_element_end(html, name, gt + 1)
+            }
+        }
+    }
+    if copied == 0 {
+        return .None
+    }
+    out.push_str(html[copied..n])
+    .Some(out.to_str() ?? html.clone())
+}
+
+/// True if an address starts with a scheme, such as `mailto:`.
+pub fn has_url_scheme(url: str) -> bool {
+    let end = std.text.skip_bytes(url, 0) { b => std.text.is_ascii_alnum(b) || b == '+' || b == '-' || b == '.' }
+    end > 0 && end < url.len() && url.byte(end) == ':' && std.text.is_ascii_alpha(url.byte(0))
+}
+
+/// The offset of the query or the fragment in an address from HTML. The `#` in `&#39;` does not start a fragment.
+priv fn link_path_end(href: str) -> u64 {
+    for i in 0..href.len() {
+        let b = href.byte(i)
+        if b == '?' || (b == '#' && (i == 0 || href.byte(i - 1) != '&')) {
+            return i
+        }
+    }
+    href.len()
+}
+
+/// Change the relative links in the HTML of a Markdown page to the addresses of the files that they lead to.
+pub fn rewrite_md_links(html: str, source_path: str, sources: Map<str, str>) -> Option<str> {
+    let folder = vpath_get_dir(source_path)
+    rewrite_html_urls(html) { href => md_link_address(href, folder, sources) }
+}
+
+/// The new address for `href`, a link in a page of the source folder `folder`, or `.None` to keep it.
+priv fn md_link_address(href: str, folder: str, sources: Map<str, str>) -> Option<str> {
+    if href.is_empty() || href.starts_with("/") || href.starts_with("#") || has_url_scheme(href) {
+        return .None
+    }
+    let cut = link_path_end(href)
+    let path = url_percent_decode(html_decode_basic(href[0..cut].clone()))
+    if path.is_empty() || path.contains("\\") {
+        return .None
+    }
+    let .Some(url) = sources.lookup(vpath_join(folder, path)) else { return .None }
+    .Some("${html_encode(encode_url_path(url))}${href[cut..href.len()]}")
+}
+
+test "a relative link becomes the address of its file, also if the name has other characters" {
+    let sources: Map<str, str> = Map.new()
+    for (file, address) in [
+        ("zürich.md", "zürich/"), ("two words.md", "two words/"), ("r&d.md", "r&d/"), ("plain.md", "plain/index.md"),
+        ("100%.md", "100%/"), ("c#.md", "c#/"), ("what?.md", "what?/"), ("c++.md", "c++/"), ("it's.md", "it's/"),
+        ("a%20b.md", "a%20b/"), ("v1.2.md", "v1.2/"), ("a:b.md", "a:b/"), ("my photo.png", "my photo.png"), ("a.png", "a.png"),
+    ] {
+        sources.insert("/_content/docs/$file", "/docs/$address")
+    }
+    for (source, html) in [
+        ("[x](zürich.md)", "href=\"/docs/z%C3%BCrich/\""),
+        ("[x](<two words.md>)", "href=\"/docs/two%20words/\""),
+        ("[x](two%20words.md?a=1&b=2#c%20d)", "href=\"/docs/two%20words/?a=1&amp;b=2#c%20d\""),
+        ("[x](<r&d.md>)", "href=\"/docs/r&amp;d/\""),
+        ("![x](<my photo.png>)", "src=\"/docs/my%20photo.png\""),
+        ("[x](plain.md)", "href=\"/docs/plain/index.md\""),
+        ("[x](<100%.md>)", "href=\"/docs/100%25/\""),
+        ("[x](100%25.md)", "href=\"/docs/100%25/\""),
+        ("[x](c%23.md#part)", "href=\"/docs/c%23/#part\""),
+        ("[x](what%3F.md?q)", "href=\"/docs/what%3F/?q\""),
+        ("[x](c++.md)", "href=\"/docs/c++/\""),
+        ("[x](it's.md)", "href=\"/docs/it&#x27;s/\""),
+        ("[x](a%3Ab.md?u=https://c.d)", "href=\"/docs/a:b/?u=https://c.d\""),
+        ("[x](a%2520b.md)", "href=\"/docs/a%2520b/\""),
+        ("[x](v1.2.md)", "href=\"/docs/v1.2/\""),
+        ("[x](../docs/./c++.md)", "href=\"/docs/c++/\""),
+        ("[x][r]\n\n[r]: <two words.md> \"Title\"", "href=\"/docs/two%20words/\" title=\"Title\""),
+        ("[x](<two words.md>)\r\n\r\n[x](zürich.md)\r\n", "href=\"/docs/z%C3%BCrich/\""),
+    ] {
+        let out = render_bouze_markdown_with_sources(source, "/_content/docs/a.md", sources, MarkdownOptions.default())
+        assert out.html.contains(html)
+    }
+}
+
+test "an address that is not a relative path of a file stays the same" {
+    let sources: Map<str, str> = Map.new()
+    for file in ["/_content/a.md", "/a.md", "/host/a.md", "/_content/mailto:a@b.md", "/_content/a:b.md", "/_content/sub/a.md", "/_content/b.md"] {
+        sources.insert(file.clone(), "/wrong/")
+    }
+    for address in ["", "/a.md", "#a.md", "?a.md", "//host/a.md", "https://example.com/a.md", "mailto:a@b.md", "a:b.md", "data:,a.md", "sub/", "sub%5Ca.md", "none.png"] {
+        assert rewrite_md_links("<a href=\"$address\">x</a>", "/_content/page.md", sources) is .None
+    }
+}
+
+test "the addresses in all forms of HTML attributes change" {
+    let sources: Map<str, str> = Map.new()
+    sources.insert("/a b.png", "/img/a b.png")
+    sources.insert("/c.png", "/img/c.png")
+    for (html, expected) in [
+        ("<img srcset=\"c.png 1x\" data-src=\"c.png\">", "<img srcset=\"/img/c.png 1x\" data-src=\"/img/c.png\">"),
+        ("<img\r\n  srcset=\"a%20b.png 1x,\r\n  none.png, c.png 2x\">", "<img\r\n  srcset=\"/img/a%20b.png 1x,\r\n  none.png, /img/c.png 2x\">"),
+        ("<video poster='a b.png' src=c.png></video>", "<video poster='/img/a%20b.png' src=/img/c.png></video>"),
+        ("<IMG SRC = \"c.png\" alt=\"a > b\"/>", "<IMG SRC = \"/img/c.png\" alt=\"a > b\"/>"),
+        ("<input disabled src=c.png>", "<input disabled src=/img/c.png>"),
+        ("<!-- <img src=\"c.png\"> --><img src=\"c.png\">", "<!-- <img src=\"c.png\"> --><img src=\"/img/c.png\">"),
+        ("<script>'<img src=\"c.png\">'</script><img src=\"c.png\">", "<script>'<img src=\"c.png\">'</script><img src=\"/img/c.png\">"),
+        ("<style>/* <img src=\"c.png\"> */</style><img src=\"c.png\">", "<style>/* <img src=\"c.png\"> */</style><img src=\"/img/c.png\">"),
+        ("<TEXTAREA><img src=\"c.png\"></TEXTAREA><img src=\"c.png\">", "<TEXTAREA><img src=\"c.png\"></TEXTAREA><img src=\"/img/c.png\">"),
+        ("1 < 2 <img src=\"c.png\">", "1 < 2 <img src=\"/img/c.png\">"),
+    ] {
+        assert rewrite_md_links(html, "/page.md", sources) == .Some(expected.clone())
+    }
+    for html in ["", "text", "<", "<a", "<img src", "<img src=", "<img src=\"c.png", "<img data-srcs=\"c.png\" title=\"src=c.png\">", "<img srcset=\" , \">", "</a href=\"none.png\">"] {
+        assert rewrite_md_links(html, "/page.md", sources) is .None
+    }
+}
+
+test "links in tags and in included files are correct" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-links")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        for dir in ["_content/docs", "_content/parts", "_includes/shortcodes"] {
+            std.sys.Fs.make_dir_all("$root/$dir")?
+        }
+        for (file, text) in [
+            ("_includes/shortcodes/box.html", "---\nblock: true\n---\n<div>{{ body }}</div>"),
+            ("_includes/part.html", "<img src=\"my photo.png\">"),
+            ("_content/parts/part.md", "---\npermalink: false\n---\n[part](<two words.md>)\n\n{% markdown %}[in part](<two words.md>){% endmarkdown %}"),
+            ("_content/docs/two words.md", "Text\n"),
+            ("_content/parts/two words.md", "Text\n"),
+            ("_content/docs/my photo.png", "png"),
+            ("_content/docs/a.md", "{% include 'part.html' %}\n\n{% box %}[box](two%20words.md){% endbox %}\n\n{% include_markdown 'parts/part.md' %}\n"),
+            ("_content/docs/b.html", "---\ntitle: B\n---\n{% markdown %}[tag](two%20words.md){% endmarkdown %}{% include_markdown 'parts/part.md' %}"),
+        ] {
+            std.sys.write_text("$root/$file", text)?
+        }
+        let opts = BuildOptions.default()
+        opts.source_dir = root.clone()
+        opts.quiet = true
+        let _ = run_build(opts)?
+        for (file, text) in [
+            ("docs/a/index.html", "<img src=\"/docs/my%20photo.png\">"),
+            ("docs/a/index.html", "<a href=\"/docs/two%20words/\">box</a>"),
+            ("docs/a/index.html", "<a href=\"/docs/two%20words/\">part</a>"),
+            ("docs/a/index.html", "<a href=\"/docs/two%20words/\">in part</a>"),
+            ("docs/b/index.html", "<a href=\"/docs/two%20words/\">tag</a>"),
+            ("docs/b/index.html", "<a href=\"/docs/two%20words/\">part</a>"),
+            ("docs/b/index.html", "<a href=\"/docs/two%20words/\">in part</a>"),
+        ] {
+            assert std.sys.Fs.read_text("$root/_site/$file")?.contains(text)
+        }
+    }
+}

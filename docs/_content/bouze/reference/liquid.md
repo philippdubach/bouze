@@ -94,6 +94,7 @@ Includes a Markdown file and renders it as a Liquid template with the calling pa
 - Paths starting with `./` or `../` resolve relative to the including file; all other paths resolve relative to `site.content` (default `_content/`). Paths escaping the source root are rejected.
 - Front matter keys from the included file act as defaults beneath the caller's scope; named arguments override both.
 - In a Markdown page, the rendered Markdown is indented to match the tag's container prefix (list item or block quote). In an HTML page or layout, it is rendered directly to HTML.
+- Relative links start from the folder of the page that contains the tag. See [Links](steps/markdown.md#links).
 - Nested includes are bounded to a maximum depth of 16.
 
 ### Shortcodes

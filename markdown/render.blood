@@ -232,17 +232,13 @@ pub fn render_bouze_markdown_with_sources(
         raw_region_strip_markers(write_footnotes(html, footnotes))
     }
 
-    // Rewrite relative links (`href`, `src`, `poster`) in rendered HTML using O(1) `sources_map`
-    let final_html = if !file_source_path.is_empty()
-        && !sources_map.is_empty()
-        && (restored.contains("href=\"") || restored.contains("src=\"") || restored.contains("poster=\""))
-    {
-        rewrite_md_links_in_html(restored, file_source_path, sources_map)
-    } else {
-        restored
+    if !file_source_path.is_empty() && !sources_map.is_empty() {
+        if rewrite_md_links(restored, file_source_path, sources_map) is .Some(html) {
+            restored = move html
+        }
     }
 
-    MarkdownRenderOutput { html: final_html, has_tabs, has_math }
+    MarkdownRenderOutput { html: move restored, has_tabs, has_math }
 }
 
 priv fn add_placeholder(mut placeholders: Vec<str>, move html: str, block: bool) -> str {
@@ -982,124 +978,6 @@ priv fn write_footnotes(html: str, footnotes: Footnotes) -> str {
         out.push_str("</ol></div>\n")
     }
     out.to_str() ?? html.clone()
-}
-
-/// Rewrite relative `href`, `src`, and `poster` links in rendered HTML using O(1) `collections:sources` map.
-/// Uses attribute-aware HTML tag scanning and avoids allocating a new HTML string when no links rewrite.
-priv fn rewrite_md_links_in_html(html: str, file_source_path: str, sources: Map<str, str>) -> str {
-    let file_dir = vpath_get_dir(file_source_path)
-    let out = std.bytes.Bytes.new()
-    let dirty = false
-    let copied: u64 = 0
-    let i: u64 = 0
-    let n = html.len()
-    while i < n {
-        let lt_opt: Option<u64> = try { html.find_from("<", i)? }
-        let .Some(lt) = lt_opt else { break }
-        if lt + 3 < n && html.byte(lt + 1) == '!' && html.byte(lt + 2) == '-' && html.byte(lt + 3) == '-' {
-            let cend: Option<u64> = try { html.find_from("-->", lt + 4)? }
-            i = if cend is .Some(ce) { ce + 3 } else { n }
-            continue
-        }
-        let gt_opt = find_html_tag_end(html, lt)
-        let .Some(gt) = gt_opt else { break }
-        if gt > lt + 1 && html.byte(lt + 1) != '/' && html.byte(lt + 1) != '!' && html.byte(lt + 1) != '?' {
-            // Fast scan inside `[lt..gt+1]` for `href=`, `src=`, or `poster=`
-            let tag_v: view str = html[lt..gt + 1]
-            let needs_check = tag_v.contains("href=") || tag_v.contains("src=") || tag_v.contains("poster=")
-            if needs_check {
-                let tag_s = tag_v.to_owned()
-                let changed = false
-                let r1 = rewrite_tag_rel_attr(tag_s, "href", file_dir, sources, mut changed)
-                let r2 = rewrite_tag_rel_attr(r1, "src", file_dir, sources, mut changed)
-                let r3 = rewrite_tag_rel_attr(r2, "poster", file_dir, sources, mut changed)
-                if changed {
-                    if !dirty {
-                        out = std.bytes.Bytes.with_capacity(n + 64)
-                        dirty = true
-                    }
-                    if lt > copied {
-                        out.push_str(html[copied..lt])
-                    }
-                    out.push_str(r3)
-                    copied = gt + 1
-                }
-            }
-        }
-        i = gt + 1
-    }
-    if !dirty {
-        return html.clone()
-    }
-    if copied < n {
-        out.push_str(html[copied..n])
-    }
-    out.to_str() ?? html.clone()
-}
-
-priv fn rewrite_tag_rel_attr(tag: str, attr: str, file_dir: str, sources: Map<str, str>, mut changed: bool) -> str {
-    let needle = "$attr=\""
-    let search_from: u64 = 0
-    while search_from < tag.len() {
-        let pos_opt: Option<u64> = try { tag.find_from(needle, search_from)? }
-        let .Some(pos) = pos_opt else { return tag.clone() }
-        // Ensure attr is preceded by whitespace
-        if pos > 0 {
-            let prev = tag.byte(pos - 1)
-            if prev != ' ' && prev != '\t' && prev != '\n' && prev != '\r' {
-                search_from = pos + needle.len()
-                continue
-            }
-        }
-        let val_start = pos + needle.len()
-        let q_end: Option<u64> = try { tag.find_from("\"", val_start)? }
-        let .Some(val_end) = q_end else { return tag.clone() }
-        let val = tag[val_start..val_end].clone()
-        let rewritten = rewrite_one_md_href(val, file_dir, sources)
-        if rewritten == val {
-            return tag.clone()
-        }
-        changed = true
-        let before = tag[0..val_start]
-        let after = tag[val_end..tag.len()]
-        return "$before$rewritten$after"
-    }
-    tag.clone()
-}
-
-priv fn rewrite_one_md_href(href: str, file_dir: str, sources: Map<str, str>) -> str {
-    if href.is_empty()
-        || href.starts_with("/")
-        || href.starts_with("#")
-        || href.contains("://")
-        || href.starts_with("mailto:")
-        || href.starts_with("tel:")
-        || href.starts_with("data:")
-        || href.starts_with("javascript:")
-    {
-        return href.clone()
-    }
-    // Split query `?...` and fragment `#...`
-    let path_part = href.clone()
-    let suffix = ""
-    let split_idx: u64 = href.len()
-    let q_pos: Option<u64> = try { href.find("?")? }
-    if q_pos is .Some(qp) && qp < split_idx { split_idx = qp }
-    let h_pos: Option<u64> = try { href.find("#")? }
-    if h_pos is .Some(hp) && hp < split_idx { split_idx = hp }
-    if split_idx < href.len() {
-        path_part = href[0..split_idx].clone()
-        suffix = href[split_idx..href.len()].clone()
-    }
-    if path_part.is_empty() {
-        return href.clone()
-    }
-    let target_src = vpath_join(file_dir, path_part)
-    if sources.get_view(target_src) is .Some(url) {
-        "$url$suffix"
-    } else {
-        href.clone()
-    }
 }
 
 priv fn detect_code_fence_indented(line: str) -> (u8, u64, u64, str) {

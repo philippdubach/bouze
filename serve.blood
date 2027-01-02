@@ -163,36 +163,9 @@ priv fn sanitize_url_path(path: str) -> str {
     out.to_str() ?? "/"
 }
 
-priv fn hex_val(b: u8) -> Option<u8> {
-    if b >= '0' && b <= '9' { .Some(b - '0') }
-    else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10u8) }
-    else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10u8) }
-    else { .None }
-}
-
-priv fn url_percent_decode(s: str) -> str {
-    if !s.contains("%") { return s.clone() }
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    let i: u64 = 0
-    while i < s.len() {
-        let b = s.byte(i)
-        if b == '%' && i + 2 < s.len() {
-            if hex_val(s.byte(i + 1)) is .Some(hi) && hex_val(s.byte(i + 2)) is .Some(lo) {
-                out.push_byte((hi << 4u8) | lo)
-                i = i + 3
-                continue
-            }
-        }
-        out.push_byte(b)
-        i = i + 1
-    }
-    out.to_str() ?? s.clone()
-}
-
-test "serve url sanitize and decode" {
+test "serve url sanitize" {
     assert sanitize_url_path("/bouze/../bouze/guide/") == "/bouze/guide/"
     assert sanitize_url_path("/../../etc/passwd") == "/etc/passwd"
-    assert url_percent_decode("/bouze/hello%20world/") == "/bouze/hello world/"
 }
 
 test "serve content type" {

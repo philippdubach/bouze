@@ -307,36 +307,14 @@ priv fn collect_srcset_urls(
     mut links: Vec<str>,
     mut insert_positions: Vec<u64>,
 ) {
-    let i = val_start
-    while i < val_end {
-        while i < val_end {
-            let b = html.byte(i)
-            if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == ',' { i = i + 1 } else { break }
+    for range in srcset_urls(html, val_start, val_end) {
+        let u = html_decode_basic(html[range.0..range.1].clone())
+        if !u.is_empty() && !link_seen.contains(u) {
+            link_seen.insert(u.clone())
+            links.push(move u)
         }
-        let ustart = i
-        while i < val_end {
-            let b = html.byte(i)
-            if b == ' ' || b == '\t' || b == '\n' || b == '\r' { break }
-            i = i + 1
-        }
-        let uend = i
-        while uend > ustart && html.byte(uend - 1) == ',' {
-            uend = uend - 1
-        }
-        if uend > ustart {
-            let u = html_decode_basic(html[ustart..uend].clone())
-            if !u.is_empty() && !link_seen.contains(u) {
-                link_seen.insert(u.clone())
-                links.push(move u)
-            }
-            if can_rewrite && should_prefix_root_url(html, ustart, uend, base_path) {
-                insert_positions.push(ustart)
-            }
-        }
-        if uend == i {
-            while i < val_end && html.byte(i) != ',' {
-                i = i + 1
-            }
+        if can_rewrite && should_prefix_root_url(html, range.0, range.1, base_path) {
+            insert_positions.push(range.0)
         }
     }
 }
