@@ -6,6 +6,14 @@ liquid: false
 
 When a build fails, Bouze prints the error to `stderr` prefixed with `error: ` and exits with code `1`. This page covers the most common issues and their fixes.
 
+An error in the text of a file has a position:
+
+| Position | Meaning |
+| --- | --- |
+| `/_content/guide/intro.md(12,5)` | Line 12, column 5 of the source file. The lines of the front matter count. |
+| `/_content/guide/intro.md(12)` | Line 12 of the source file. |
+| `/_content/guide/intro.md: line 8 of the rendered Markdown` | Line 8 of the text that the `liquid` step made from the page. Bouze uses this form if an include added the line, or if Liquid changed lines before it and after it. |
+
 ## Workflow and `bouze.yml` errors
 
 ### `workflow contains a dependency cycle`
@@ -85,7 +93,7 @@ error: liquid: /index.md: undefined variable 'titel'
 
 ## Markdown and code-check errors
 
-### `check-markdown: <path>: unclosed code fence starting at line N`
+### `check-markdown: <path>(<line>): unclosed code fence`
 
 A fenced code block (` ``` ` or `~~~`) was opened without a matching closing fence. If you need to show a Markdown code block inside a code block, use four backticks (```` ````markdown ````) for the outer fence.
 

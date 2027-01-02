@@ -47,6 +47,35 @@ pub fn VirtualFile.from_bytes(path: str, source_path: str, move bytes: Vec<u8>, 
     }
 }
 
+/// The path for messages: the path of the source file, or `f.path` if a step created the file.
+pub fn VirtualFile.name(f: VirtualFile) -> str {
+    if f.source_path.is_empty() { f.path.clone() } else { f.source_path.clone() }
+}
+
+/// Text for a position in `f.text`: the path, the line, and the column in the source file. The steps can add, remove, and change
+/// lines, so this function compares `f.text` with the source file. If it cannot find the line, the text is
+/// `/_content/a.md: line 4 of the rendered Markdown`.
+pub fn VirtualFile.place(f: VirtualFile, source_dir: str, line: u64, col: u64) -> str needs { std.sys.Fs } {
+    if line == 0 || f.source_path.is_empty() {
+        return file_place(f.name(), line, col)
+    }
+    let read: Option<str> = try { std.sys.Fs.read_text("$source_dir${f.source_path}")? }
+    if read is .Some(source) {
+        if f.text == source {
+            return file_place(f.source_path, line, col)
+        }
+        let (body, lines_before): (str, u64) = match try { split_frontmatter(source)? } {
+            .Ok(fm) => (fm.body.clone(), fm.line_offset)
+            .Err(_) => (source.clone(), 0)
+        }
+        if find_source_line(body, f.text, line) is .Some((found, same)) {
+            return file_place(f.source_path, found + lines_before, if same { col } else { 0 })
+        }
+    }
+    let kind = if vpath_ext(f.path) == ".md" { "Markdown" } else { "text" }
+    "${f.source_path}: line $line of the rendered $kind"
+}
+
 pub fn VirtualFile.effective_content_type(f: VirtualFile) -> str {
     content_type_from_path(f.path)
 }

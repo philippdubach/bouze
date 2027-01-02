@@ -1063,12 +1063,12 @@ test "minisearch skips script/style/pre headings and handles > in heading attrs"
 }
 
 test "check-markdown handles comments/indented code and check-code validates xml, liquid, workflow, and token skip" {
-    provide { std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         // check-markdown: fenced marker inside HTML comment and 4-space indented code block must NOT trigger unclosed fence
         let md_ok = "<!--\n```yaml\n-->\n\n    ```json\n    indented\n\n> ```txt\n> quoted\n> ```\n"
         let fm = VirtualFile.from_text("/ok.md", "", md_ok, Metadata.new("/"), .None)
         let def_cm = test_step("check-markdown", "check-markdown", Node.empty_obj())
-        let _ = run_check_markdown_step(def_cm, [move fm], 1u64)?
+        let _ = run_check_markdown_step(def_cm, [move fm], "", 1u64)?
 
         let def_cc = test_step("check-code", "check-code", Node.empty_obj())
         // <pre class="box"><code ...> with title="nocheck-guide" (must NOT match token `nocheck`!)

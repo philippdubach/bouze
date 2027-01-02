@@ -443,7 +443,7 @@ pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Fs, std.sys
                     res = run_liquid_step(def, move incoming, scopes, ctx)?
                 }
                 "check-markdown" => {
-                    res = run_check_markdown_step(def, move incoming, ctx.parallelism)?
+                    res = run_check_markdown_step(def, move incoming, ctx.source_dir, ctx.parallelism)?
                 }
                 "markdown" => {
                     res = run_markdown_step(def, move incoming, scopes, ctx)?

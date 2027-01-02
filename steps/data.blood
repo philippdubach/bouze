@@ -18,7 +18,7 @@ pub fn StepResult.files_only(move files: Vec<VirtualFile>) -> StepResult {
 }
 
 /// `uses: data`: parses YAML, JSON, XML, TOML, CSV, TSV files into a site scope or folder scopes.
-pub fn run_data_step(def: StepDefinition, files: Vec<VirtualFile>, ctx: BuildContext) -> StepResult fails { BouzeError } {
+pub fn run_data_step(def: StepDefinition, files: Vec<VirtualFile>, ctx: BuildContext) -> StepResult needs { std.sys.Fs } fails { BouzeError } {
     let scope_kind = if def.with_opts.obj_get("scope") is .Some(.Str(s)) { s } else { "" }
     if scope_kind != "site" && scope_kind != "folder" {
         fail err("option 'scope' of step '${def.name}' must be 'site' or 'folder', not '$scope_kind'")
@@ -38,7 +38,7 @@ pub fn run_data_step(def: StepDefinition, files: Vec<VirtualFile>, ctx: BuildCon
             fail err("data file '${f.path}' is not under root '$root'")
         }
         let val = try { parse_data_file(f.path, f.text)? } catch {
-            e => fail err("data: ${e.in_file(f.path)}")
+            e => fail err("data: ${f.place(ctx.source_dir, e.line, e.col)}: ${e.msg}")
         }
         parsed_vals.push(move val)
     }

@@ -155,16 +155,6 @@ pub fn compile_shortcodes(entries: Vec<(str, str)>) -> (Vec<ShortcodeDef>, Map<s
             is_block
         }
 
-        // Count lines consumed by front matter so runtime error line numbers map back to the file
-        let prefix_len = if text.len() >= fm.body.len() { text.len() - fm.body.len() } else { 0u64 }
-        let line_offset: u64 = 0u64
-        let raw: [u8] = text
-        for k in 0..prefix_len {
-            if raw[k] == '\n' {
-                line_offset = line_offset + 1u64
-            }
-        }
-
         pending.push(PendingShortcode {
             name: move name,
             path: path.clone(),
@@ -173,7 +163,7 @@ pub fn compile_shortcodes(entries: Vec<(str, str)>) -> (Vec<ShortcodeDef>, Map<s
             arg_names: move arg_names,
             param_names: move param_names,
             body: move fm.body,
-            line_offset,
+            line_offset: fm.line_offset,
         })
     }
 

@@ -27,8 +27,11 @@ None. Use the standard step `match` field to restrict which `.md` files are chec
 ## Errors
 
 ```text
-error: check-markdown: /guide/intro/index.md: unclosed code fence starting at line 42
+error: check-markdown: /_content/guide/intro.md(42): unclosed code fence
+error: check-markdown: /_content/guide/build.md: line 8 of the rendered Markdown: unclosed code fence
 ```
+
+The line is the one that opens the fence. `(42)` is line 42 of the source file. If an include added lines, or if Liquid changed lines before the fence and after it, the message shows the line of the rendered Markdown. If an include has only one line and this line opens the fence, the message shows the line of the tag.
 
 ## Example
 

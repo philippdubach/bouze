@@ -542,6 +542,8 @@ pub fn parse_data_file(vpath: str, raw: str) -> Node fails { TextError } {
 pub struct FrontMatterResult {
     pub data: Node,
     pub body: str,
+    /// Number of lines before `body`
+    pub line_offset: u64,
     pub has_frontmatter: bool,
 }
 
@@ -557,7 +559,7 @@ pub fn split_frontmatter(raw: str) -> FrontMatterResult fails { TextError } {
         delim_byte = '+'
         is_toml = true
     } else {
-        return FrontMatterResult { data: Node.empty_obj(), body: move text, has_frontmatter: false }
+        return FrontMatterResult { data: Node.empty_obj(), body: move text, line_offset: 0, has_frontmatter: false }
     }
 
     // Rest of first line must be whitespace only until newline
@@ -566,14 +568,14 @@ pub fn split_frontmatter(raw: str) -> FrontMatterResult fails { TextError } {
         pos = pos + 1
     }
     if pos >= text.len() {
-        return FrontMatterResult { data: Node.empty_obj(), body: move text, has_frontmatter: false }
+        return FrontMatterResult { data: Node.empty_obj(), body: move text, line_offset: 0, has_frontmatter: false }
     }
     if text.byte(pos) == '\r' && pos + 1 < text.len() && text.byte(pos + 1) == '\n' {
         pos = pos + 2
     } else if text.byte(pos) == '\n' {
         pos = pos + 1
     } else {
-        return FrontMatterResult { data: Node.empty_obj(), body: move text, has_frontmatter: false }
+        return FrontMatterResult { data: Node.empty_obj(), body: move text, line_offset: 0, has_frontmatter: false }
     }
 
     let fm_start = pos
@@ -627,11 +629,12 @@ pub fn split_frontmatter(raw: str) -> FrontMatterResult fails { TextError } {
                     fail TextError { line: first + 2, col, msg: "front matter must be a mapping" }
                 }
             }
-            return FrontMatterResult { data, body, has_frontmatter: true }
+            let line_offset = std.bytes.count_byte(text[0..next_pos], '\n')
+            return FrontMatterResult { data, body, line_offset, has_frontmatter: true }
         }
         pos = next_pos
     }
-    FrontMatterResult { data: Node.empty_obj(), body: move text, has_frontmatter: false }
+    FrontMatterResult { data: Node.empty_obj(), body: move text, line_offset: 0, has_frontmatter: false }
 }
 
 priv fn is_all_ws(s: str, from: u64) -> bool {

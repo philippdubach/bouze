@@ -33,10 +33,66 @@ pub fn file_place(path: str, line: u64, col: u64) -> str {
     }
 }
 
+/// Find the line of `source` that became line `line` of `text`. The second value is true if the two lines are the same. Liquid
+/// does not change the lines before the first tag and after the last tag. A line between two tags has no result.
+pub fn find_source_line(source: str, text: str, line: u64) -> Option<(u64, bool)> {
+    let old = source.replace("\r\n", "\n").split("\n")
+    let new = text.replace("\r\n", "\n").split("\n")
+    if line == 0 || line > new.len() {
+        return .None
+    }
+    // The number of equal lines at the start and at the end
+    let shorter = std.num.min(old.len(), new.len())
+    let start: u64 = 0
+    while start < shorter && old[start] == new[start] { start = start + 1 }
+    let end: u64 = 0
+    while end < shorter && old[old.len() - end - 1] == new[new.len() - end - 1] { end = end + 1 }
+    if line <= start {
+        .Some((line, true))
+    } else if line + end > new.len() {
+        .Some((line + old.len() - new.len(), true))
+    } else if old.len() == new.len() && start + 1 + end == new.len() {
+        // Only this line is different
+        .Some((line, false))
+    } else {
+        .None
+    }
+}
+
+test "the line of a text in its source" {
+    // Source, text after the steps, line of the text, line of the source, true if the lines are the same
+    let rows: Vec<(str, str, u64, Option<(u64, bool)>)> = [
+        ("a\nb\nc", "a\nb\nc", 2, .Some((2, true))),
+        ("a\r\nb\r\n", "a\nb\n", 2, .Some((2, true))),
+        // Liquid changes the text before the line, or after it
+        ("{% i %}\nb\nc", "1\n2\nb\nc", 3, .Some((2, true))),
+        ("{% x -%}\n\n\n```\n", "```\n", 1, .Some((4, true))),
+        ("a\nb\n{% i %}", "a\nb\n1\n2", 2, .Some((2, true))),
+        // Liquid changes only the line
+        ("a\n{{ x }}\nb", "a\n1\nb", 2, .Some((2, false))),
+        ("{{ x }}\nb", "1\nb", 1, .Some((1, false))),
+        ("a\n{{ x }}", "a\n1", 2, .Some((2, false))),
+        ("{{ x }}", "1", 1, .Some((1, false))),
+        // Liquid changes the text before and after the line
+        ("{% i %}\na\n{% i %}", "1\n2\na\n1\n2", 3, .None),
+        ("a\n{{ x }}\n{{ x }}\nb", "a\n1\n1\nb", 2, .None),
+        ("{{ x }}{% comment %}\n```\n{% endcomment %}\n", "```\n", 1, .None),
+        // The line is from an include
+        ("a\n{% i %}\nb", "a\n1\n2\nb", 3, .None),
+        ("{% i %}\n{% x -%}\na\n", "1\n```\na\n", 2, .None),
+        ("a", "a", 0, .None),
+        ("a", "a", 2, .None),
+    ]
+    for (source, text, line, found) in rows {
+        assert find_source_line(source, text, line) == found
+    }
+}
+
 test "an error shows the step, the file, and the line" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("bouze-errors")?
         defer { let _ = try { dir.close()? } }
+        let checks = "steps:\n  a: { inputs: '_content/**', uses: frontmatter }\n  b: { needs: a, uses: liquid }\n  c: { needs: b, uses: check-markdown }\n"
         let cases: Vec<(Vec<(str, str)>, str)> = [
             ([("_data/a b.yml", "a: [1,\nb: 2\n")], "data: /_data/a b.yml(2,1): flow continuation line not indented enough"),
             ([("_content/p.md", "---\r\ntitle: a\r\nb: c: d\r\n---\r\n")], "frontmatter: /_content/p.md(3,5): mapping values are not allowed in this context"),
@@ -45,6 +101,16 @@ test "an error shows the step, the file, and the line" {
             ([("_content/p.md", "---\r\n# b\r\n\r\n  - a\r\n---\r\n")], "frontmatter: /_content/p.md(4,3): front matter must be a mapping"),
             ([("_content/p.md", "---\nlayout: base\n---\n"), ("_includes/base.html", "---\na: b: c\n---\n")], "layout: /_includes/base.html(2,5): mapping values are not allowed in this context"),
             ([("_includes/shortcodes/card.html", "---\na: b: c\n---\n")], "/_includes/shortcodes/card.html(2,5): mapping values are not allowed in this context"),
+            ([("bouze.yml", checks.clone()), ("_content/p.md", "---\r\na: 1\r\n---\r\n\r\n{{ a }}\r\n```js\r\n")], "check-markdown: /_content/p.md(6): unclosed code fence"),
+            ([("bouze.yml", checks.clone()), ("_content/p.md", "---\na: 1\n---\n{% assign b = 1 -%}\n\n\n```\n")], "check-markdown: /_content/p.md(7): unclosed code fence"),
+            ([("bouze.yml", checks.clone()), ("_content/p.md", "---\na: 1\n---\n{{ a }}\n``` {{ a }}\n")], "check-markdown: /_content/p.md(5): unclosed code fence"),
+            // Liquid adds lines before the code fence, and then also removes lines after it
+            ([("bouze.yml", checks.clone()), ("_content/p.md", "{% include 'i.html' %}\n```\n{% comment %}\n\n{% endcomment %}\n"), ("_includes/i.html", "1\n2\n3")], "check-markdown: /_content/p.md(2): unclosed code fence"),
+            ([("bouze.yml", checks.replace("uses: liquid", "uses: liquid, with: { protect: none }")), ("_content/p.md", "{% include 'i.html' %}\n```\n{% comment %}\n\n{% endcomment %}\n"), ("_includes/i.html", "1\n2\n3")], "check-markdown: /_content/p.md: line 4 of the rendered Markdown: unclosed code fence"),
+            // The code fence is in the include
+            ([("bouze.yml", checks.clone()), ("_content/p.md", "{% include 'i.html' %}\n{% assign x = 1 -%}\ntext\n"), ("_includes/i.html", "1\n```")], "check-markdown: /_content/p.md: line 2 of the rendered Markdown: unclosed code fence"),
+            // The include has one line, so the line of its tag is the line of the code fence
+            ([("bouze.yml", checks.clone()), ("_content/p.md", "---\na: 1\n---\n{% include 'i.html' %}\ntext\n"), ("_includes/i.html", "```")], "check-markdown: /_content/p.md(4): unclosed code fence"),
         ]
         for i in 0..cases.len() {
             let opts = BuildOptions.default()
@@ -56,8 +122,35 @@ test "an error shows the step, the file, and the line" {
                 std.sys.Fs.make_dir_all(vpath_get_dir(file))?
                 std.sys.write_text(file, text)?
             }
-            let r = try { run_build(opts.clone())? }
-            assert r is .Err(e) && e.msg == cases[i].1
+            let msg = match try { run_build(opts.clone())? } {
+                .Ok(_) => "no error"
+                .Err(e) => e.msg
+            }
+            std.r#test.assert_eq_str("site $i", msg, cases[i].1)
+        }
+    }
+}
+
+test "the place of an error is in the source file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bouze-place")?
+        defer { let _ = try { dir.close()? } }
+        std.sys.write_text("${dir.path()}/a.md", "---\nb: 1\n---\nc\n{{ b }}\n")?
+        // Path, source, text, line, and column
+        let rows: Vec<(str, str, str, u64, u64, str)> = [
+            ("/a.md", "/a.md", "---\nb: 1\n---\nc\n{{ b }}\n", 2, 5, "/a.md(2,5)"),
+            ("/a.md", "/a.md", "c\n{{ b }}\n", 1, 5, "/a.md(4,5)"),
+            ("/a.md", "/a.md", "c\n{{ b }}\n", 1, 0, "/a.md(4)"),
+            ("/a.md", "/a.md", "c\n1\n", 2, 5, "/a.md(5)"),
+            ("/a.md", "/a.md", "c\n1\n2\n", 2, 5, "/a.md: line 2 of the rendered Markdown"),
+            ("/a.html", "/a.md", "<p>c\n1</p>\n", 2, 5, "/a.md: line 2 of the rendered text"),
+            ("/a.md", "/a.md", "", 0, 0, "/a.md"),
+            ("/a.md", "/none.md", "c", 1, 5, "/none.md: line 1 of the rendered Markdown"),
+            ("/feed.xml", "", "", 2, 5, "/feed.xml(2,5)"),
+        ]
+        for (path, source, text, line, col, place) in rows {
+            let f = VirtualFile.from_text(path, source, text, Metadata.new("/"), .None)
+            std.r#test.assert_eq_str("$path, $line", f.place(dir.path(), line, col), place)
         }
     }
 }
