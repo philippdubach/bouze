@@ -122,10 +122,10 @@ markdown:
 | --- | --- | --- | --- |
 | `tag` | string | `aside` | Wrapper HTML element name. |
 | `class` | string | `aside` | Base CSS class (`<class>--<kind>`, `<class>__title`, `<class>__content`). |
-| `kinds` | list of strings | `[note, tip, caution, danger, warning, important]` when empty | Container names recognized as asides (case-insensitive). |
+| `kinds` | list of strings | `[note, tip, caution, danger, warning, important]` when empty | Container names recognized as asides (case-insensitive). If a container or an alert has a different name, Bouze uses the first kind, and the build gives a warning. |
 | `titles` | mapping | capitalized kind name | Default heading text per kind (for example `{ caution: "Watch out" }`). |
 
-GitHub alert blockquotes map `> [!IMPORTANT]` to `note` and `> [!WARNING]` to `caution`.
+The alert `> [!IMPORTANT]` is a `note`, and `> [!WARNING]` is a `caution`. If `kinds` has the name `important` or `warning`, the alert keeps this name.
 
 ### `markdown.tabs`
 

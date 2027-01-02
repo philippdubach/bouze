@@ -138,11 +138,11 @@ test "a footnote has the same number in the text and in the list" {
     assert out.contains("First<sup id=\"fnref:b\"><a href=\"#fn:b\" class=\"footnote-ref\">1</a></sup>")
     assert out.contains("second<sup id=\"fnref:a\"><a href=\"#fn:a\" class=\"footnote-ref\">2</a></sup>")
     assert out.contains("again<sup id=\"fnref1:b\"><a href=\"#fn:b\" class=\"footnote-ref\">1</a></sup>")
-    assert out.contains("no note<sup id=\"fnref:gone\"><a href=\"#fn:gone\" class=\"footnote-ref\">gone</a></sup>")
+    assert out.contains("no note[^gone].")
     assert out.contains("Aside<sup id=\"fnref:c\"><a href=\"#fn:c\" class=\"footnote-ref\">3</a></sup>")
     assert out.contains("Last<sup id=\"fnref:d\"><a href=\"#fn:d\" class=\"footnote-ref\">4</a></sup>")
-    // One list for the page, in the order of the numbers; the note without a reference is the last one
-    let list = "<div class=\"footnotes\"><hr /><ol><li id=\"fn:b\"><p>Note B.</p></li><li id=\"fn:a\"><p>Note A.</p></li><li id=\"fn:c\"><p>Note C.</p></li><li id=\"fn:d\"><p>Note D.</p></li><li id=\"fn:unused\"><p>Note without a reference.</p></li></ol></div>\n"
+    // One list for the page, in the order of the numbers, without the note that has no reference
+    let list = "<div class=\"footnotes\"><hr /><ol><li id=\"fn:b\"><p>Note B.</p></li><li id=\"fn:a\"><p>Note A.</p></li><li id=\"fn:c\"><p>Note C.</p></li><li id=\"fn:d\"><p>Note D.</p></li></ol></div>\n"
     assert out.ends_with(list)
     assert out.split("class=\"footnotes\"").len() == 2
 }

@@ -99,6 +99,14 @@ error: liquid: /_content/index.md(5,1): undefined variable 'titel'
 
 ## Markdown and code-check errors
 
+### `markdown: <path>(<line>): formula: unknown command '...'`
+
+Bouze cannot read the formula in this line. Correct the command. If the text is a price, write `\$` in place of `$`.
+
+### `markdown: <path>(<line>): formula: the block is not closed by a line that ends with $$`
+
+This line starts a formula with `$$`, but no line after it ends with `$$`. Write `$$` at the end of the formula. See [Blocks](diagrams-and-math.md#blocks).
+
 ### `check-markdown: <path>(<line>): unclosed code fence`
 
 A fenced code block (` ``` ` or `~~~`) was opened without a matching closing fence. If you need to show a Markdown code block inside a code block, use four backticks (```` ````markdown ````) for the outer fence.

@@ -162,6 +162,8 @@ $$\a$$¶$$ x¶\b$$¶~~~math¶¶x^¶¶~~~ => @<div class="math"></div>¶<div clas
     }
     // Without the extension
     assert render_markdown_basic("$$x$$ $$$$y$$$$\n\n$$$$\nz\n$$$$\n\n~~~math\nx\n~~~") == "<p>$$x$$ $$$$y$$$$</p>\n<p>$$$$\nz\n$$$$</p>\n<pre><code class=\"language-math\">x\n</code></pre>\n"
+    // The option `math` is `false` by default
+    assert render_bouze_markdown("$$x$$", "/a.md", ScopeSet.empty(), opts).html == "<p>$$x$$</p>\n"
 }
 
 test "the address of the style sheet for formulas" {
@@ -244,4 +246,50 @@ a[^b]¶¶[^b]: c¶¶    $\foo$ => <p>a<sup id="fnref:b"><a href="#fn:b" class="f
     for (source, html) in md_rows(table) { std.r#test.assert_eq_str(source, extended_html(source, opts), html) }
     assert render_markdown_basic("[^a]\n\n[^a]: /b") == "<p><a href=\"/b\">^a</a></p>\n"
     assert strip_footnote_refs("<sup>a</sup><sup id=\"fnref:b\">1</sup> c") == "<sup>a</sup> c"
+}
+
+test "the extensions in tags and in the body of a shortcode" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-extensions")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        for dir in ["_content", "_includes/shortcodes"] { std.sys.Fs.make_dir_all("$root/$dir")? }
+        for (file, text) in [
+            ("bouze.yml", "markdown: { math: true }\n"),
+            ("_includes/shortcodes/box.html", "---\nblock: true\n---\n<div>{{ body }}</div>"),
+            ("_content/a.md", r##"a[^b] $x$
+
+{% box %}c[^b] $x$ [^d]
+
+[^d]: e{% endbox %}
+
+{% markdown %}
+f[^b]
+
+[^b]: g[^h]
+[^b]: i
+{% endmarkdown %}
+
+[^b]: j
+"##),
+        ] {
+            std.sys.write_text("$root/$file", text)?
+        }
+        let opts = BuildOptions.default()
+        opts.source_dir = root.clone()
+        let messages = provide { std.sys.Stdio.Capture } {
+            let _ = run_build(opts)?
+            std.sys.Stdio.Capture.stderr_text()?
+        }
+        let html = std.sys.Fs.read_text("$root/_site/a/index.html")?
+        std.r#test.assert_eq_str("page", html.replace("<link rel=\"stylesheet\" href=\"/assets/math/math.0257f140.css\">", "@"), r##"<p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup> @<math><mi>𝑥</mi></math></p>
+<div><p>c[^b] @<math><mi>𝑥</mi></math> <sup id="fnref:d"><a href="#fn:d" class="footnote-ref">1</a></sup></p>
+<div class="footnotes"><hr /><ol><li id="fn:d"><p>e</p></li></ol></div>
+</div>
+<p>f<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>
+<div class="footnotes"><hr /><ol><li id="fn:b"><p>g[^h]</p></li></ol></div>
+<div class="footnotes"><hr /><ol><li id="fn:b"><p>j</p></li></ol></div>
+"##)
+        assert messages.contains("warn: /_content/a.md(7,1): a footnote before this one has the label 'b', too; the page shows the first one\n")
+    }
 }

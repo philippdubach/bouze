@@ -140,6 +140,11 @@ test "an error or a warning shows the step, the file, and the line" {
             ([("_content/p.md", "\u{FEFF}---\na: 1\n---\n{% error 'boom ' | append: a %}\n")], "liquid: /_content/p.md(4,1): boom 1"),
             ([("_content/p.md", "```\n{{ x }}\n```\n~~~\n{{ x }}\n~~~\n é{% nothing %}\n")], "liquid: /_content/p.md(7,3): unknown Liquid tag 'nothing'"),
             ([("_content/p.md", "```\n{{ x }}\n```\n{% warn 'a' %}\n{% for i in (1..2) %}\n{% warn i %}{% endfor %}")], "warn: /_content/p.md(4,1): a\nwarn: /_content/p.md(6,1): 1\nwarn: /_content/p.md(6,1): 2"),
+            // The Markdown parser
+            ([("_content/p.md", "---\r\na: 1\r\n---\r\n:::x\r\n:::\r\n")], "warn: markdown: /_content/p.md(4): unknown aside kind 'x'; rendered as 'note'"),
+            ([("_content/p.md", "{% include 'i.html' %}\n[^a] [^a]\n\n[^a]: b\n[^a]: c\n"), ("_includes/i.html", "1\n2\n3")], "warn: markdown: /_content/p.md(5): a footnote before this one has the label 'a', too; the page shows the first one"),
+            ([("bouze.yml", "markdown: { math: true }\n"), ("_content/p.md", "a\n\nb $$\\foo$$ $$\\foo$$\n\n$$$$\nx\n")], "markdown: /_content/p.md(3): formula: unknown command '\\foo'\n/_content/p.md(5): formula: the block is not closed by a line that ends with $$$$"),
+            ([("bouze.yml", "markdown: { math: true }\n"), ("_content/p.html", "---\na: 1\n---\n {% markdown %}\n\n$$\\foo$${% endmarkdown %}\n")], "liquid: /_content/p.html(4,2): formula: unknown command '\\foo'"),
             // Liquid in includes
             ([("_content/p.md", "---\na: 1\n---\n{% include 'i' %}\n"), ("_includes/i.html", "1\r\n2\r\n{% if %}x{% endif %}\r\n")], "liquid: /_content/p.md: /_includes/i.html(3,1): expected condition expression"),
             ([("_content/p.md", "{% include 'i.html' %}\n"), ("_includes/i.html", "---\na: 1\n---\n {% error 'boom' %}")], "liquid: /_content/p.md: /_includes/i.html(4,2): boom"),

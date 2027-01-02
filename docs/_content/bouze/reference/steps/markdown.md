@@ -4,7 +4,7 @@ description: Converts Markdown files to HTML with GFM extensions, asides, tabs, 
 liquid: false
 ---
 
-`uses: markdown` converts `.md` files to `.html`. Bouze has its own Markdown parser for CommonMark and the extensions of GitHub. `markdown/render.blood` adds the other extensions. The options are in the top-level [`markdown:` section](../configuration.md#markdown) of `bouze.yml`.
+`uses: markdown` converts `.md` files to `.html`. Bouze has its own Markdown parser for CommonMark, the extensions of GitHub, and the extensions below. The options are in the top-level [`markdown:` section](../configuration.md#markdown) of `bouze.yml`.
 
 | | |
 | --- | --- |
@@ -17,9 +17,9 @@ liquid: false
 For each matching non-binary file:
 
 1. **Per-page opt-out** — if `markdown` resolves to `false` (front matter, folder data, or site data), the file remains untouched and keeps its `.md` path.
-2. **Preprocessing & extensions** — handles:
+2. **Markdown and extensions** — handles:
    - CommonMark + GFM tables, task lists, strikethrough, and autolinks. HTML in the text stays as it is, also `<script>`, `<style>`, and `<iframe>`.
-   - Footnotes (`[^id]` and `[^id]: ...`), numbered in the order of their first references and collected into a `<div class="footnotes">` block at the end of the page. The text in `{% markdown %}`, in `{% slot %}`, and in the body of a shortcode has its own block.
+   - Footnotes (`[^id]` and `[^id]: ...`), numbered in the order of their first references and collected into a `<div class="footnotes">` block at the end of the page. The text in `{% markdown %}`, in `{% slot %}`, and in the body of a shortcode has its own notes and its own block. See [Footnotes](../../guide/markdown.md#footnotes).
    - Custom containers (`:::note[Title]`, `:::tip`, `:::caution`, `:::danger`) and GitHub alert blockquotes (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`).
    - Synced tabs (`::::tabs[Group]` / `:::tab[Label]`), injecting `tabs.css` and `tabs.js` once per page that uses tabs.
    - Inline SVG rendering for `mermaid` (`mermaid: true`), `dot`/`graphviz` (`graphviz: true`), and YAML `chart` (`charts: true`) fences.
@@ -66,6 +66,24 @@ error: markdown: 1 broken link(s):
 For a link in a tag such as `{% markdown %}`, the message has the place of the tag if the page is an HTML page or has `markdown: false`, for example `/_content/b.html(4,1)`.
 
 If the workflow has a [check-links](check-links.md) step, the `markdown` step gives no warning. `check-links` reports these links, and also links to images and other files that do not exist.
+
+## Errors and warnings
+
+The build stops if Bouze cannot read a formula, or if no line closes a formula block. The message has the line in the source file:
+
+```text
+error: markdown: /_content/a.md(9): formula: unknown command '\fracc'
+/_content/a.md(14): formula: the block is not closed by a line that ends with $$
+```
+
+An aside with an unknown name and a second footnote with the same label give a warning:
+
+```text
+warn: markdown: /_content/a.md(5): unknown aside kind 'info'; rendered as 'note'
+warn: markdown: /_content/a.md(12): a footnote before this one has the label '1', too; the page shows the first one
+```
+
+If the text is in a tag such as `{% markdown %}`, the message is from the [liquid](liquid.md) step and has the place of the tag.
 
 ## Options
 

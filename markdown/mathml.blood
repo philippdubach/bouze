@@ -1,31 +1,5 @@
 namespace bouze
 
-/// Render a LaTeX math expression to MathML using Blood's `math.tex` parser.
-pub fn render_latex_to_mathml(latex: str, display_block: bool) -> str {
-    let doc_res = try { math.tex.parse(latex)? }
-    let .Ok(doc) = doc_res else {
-        let enc = html_encode(latex)
-        return if display_block {
-            "<div class=\"math\"><math display=\"block\"><mtext>$enc</mtext></math></div>"
-        } else {
-            "<math><mtext>$enc</mtext></math>"
-        }
-    }
-    let out = std.bytes.Bytes.with_capacity(latex.len() * 4 + 32)
-    if display_block {
-        out.push_str("<div class=\"math\"><math display=\"block\">")
-    } else {
-        out.push_str("<math>")
-    }
-    emit_math_node(doc, doc.root, mut out)
-    if display_block {
-        out.push_str("</math></div>")
-    } else {
-        out.push_str("</math>")
-    }
-    out.to_str() ?? ""
-}
-
 /// The MathML of a LaTeX formula. The line of an error is the line in the formula.
 pub fn latex_to_mathml(latex: str, display: bool) -> str fails { TextError } {
     let doc = match try { math.tex.parse(latex)? } {

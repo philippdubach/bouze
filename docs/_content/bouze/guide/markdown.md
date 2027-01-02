@@ -3,7 +3,7 @@ title: Markdown
 description: CommonMark, GFM tables, alerts, custom asides, synced tabs, footnotes, relative link rewriting, and live examples rendered by Bouze.
 ---
 
-Bouze has its own Markdown parser for CommonMark and the extensions of GitHub. `markdown/render.blood` adds the other extensions. Every example on this page is rendered live during the build of this site.
+Bouze has its own Markdown parser for CommonMark, the extensions of GitHub, and the extensions on this page. Every example on this page is rendered live during the build of this site.
 
 ## Configuration
 
@@ -36,6 +36,24 @@ Bouze supports both GitHub-style alert blockquotes (`> [!NOTE]`, `[!TIP]`, `[!IM
 Use `:::tip[Title]`, `:::note`, `:::caution`, or `:::danger` when you want custom headings or multiple blocks inside a callout.
 :::
 
+An alert starts in the first line of a quote. The text after `[!NOTE]` is its title.
+
+A title can contain Markdown. `{#id}` after the title of a `:::` aside gives it an id. Asides and alerts can be in a list, in a quote, or in a different aside. The outer aside has more colons than the inner one:
+
+```markdown
+- Build the site:
+
+  ::::note[Use `--drafts`] {#drafts}
+  Without this option, drafts are not in the output.
+
+  :::tip
+  `bouze serve` includes drafts.
+  :::
+  ::::
+```
+
+If the name of an aside is not in `kinds`, the page shows the first kind of the list. The build then gives a warning.
+
 Customize the HTML element (`tag`), base CSS class (`class`), allowed `kinds`, and default `titles` under `markdown.aside` in `bouze.yml`.
 
 ## Synced tabs
@@ -64,7 +82,7 @@ tags = ["blood", "ssg"]
 :::
 ::::
 
-Tabs with the same group name stay synchronized across pages in `localStorage`.
+Tabs with the same group name stay synchronized across pages in `localStorage`. Tabs can also be in a list, in a quote, or in an aside.
 
 ## Relative links to pages and assets
 
@@ -103,6 +121,21 @@ Standard GitHub Flavored Markdown features work out of the box:
 - [x] Dual light/dark TextMate syntax highlighting via [`uses: highlight`](../reference/steps/highlight.md)
 
 [^1]: Footnote definitions are collected cleanly at the bottom of the rendered article.
+
+### Footnotes
+
+```markdown
+Water boils at 100 °C[^1].
+
+[^1]: At sea level. A note can contain **Markdown**, formulas, and references to other notes.
+
+    The next paragraphs of the note start with four spaces.
+```
+
+- The label is a number or a text. The page shows numbers in the order of the references.
+- `[^label]` without a note stays text. A note without a reference is not on the page.
+- If two notes have the same label, the page shows the first one, and the build gives a warning.
+- The body of a shortcode cannot refer to the notes of the page.
 
 ## HTML
 

@@ -373,6 +373,9 @@ priv fn render_tag_markdown(
     }
     let res = render_bouze_markdown_with_sources(source, file_source_path, sources_map, opts)
     for w in res.warnings { lctx.warn(w.msg) }
+    if !res.errors.is_empty() {
+        fail liquid.Error.new(.Render, res.errors[0].msg)
+    }
     if !res.broken_links.is_empty() {
         fail liquid.Error.new(.Render, std.text.join(res.broken_links, "\n"))
     }

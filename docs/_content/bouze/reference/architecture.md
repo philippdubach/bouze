@@ -60,10 +60,13 @@ bouze/
 │   └── filters.blood       # Site filters (navigation, taxonomy, TOC, excerpt, reading_time, feeds)
 ├── markdown/
 │   ├── blocks.blood        # Markdown parser: paragraphs, lists, tables, and other blocks
+│   ├── containers.blood    # Markdown parser: asides, alerts, and tabs
+│   ├── formulas.blood      # Markdown parser: formulas
+│   ├── footnotes.blood     # Markdown parser: footnotes
 │   ├── inlines.blood       # Markdown parser: links, emphasis, and other elements in the text of a block
 │   ├── html.blood          # HTML of the parsed Markdown
 │   ├── links.blood         # Addresses in HTML, and the relative links of Markdown pages
-│   ├── render.blood        # Markdown preprocessor (alerts, asides, tabs, math, fences)
+│   ├── render.blood        # HTML of pages and tags, raw regions, and figures for diagrams
 │   ├── graphviz.blood      # Pure-Blood DOT layout & SVG emitter
 │   ├── charts.blood        # Declarative YAML bar/line/area chart SVG emitter
 │   └── mathml.blood        # LaTeX-to-MathML wrapper

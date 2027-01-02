@@ -101,6 +101,21 @@ $$
 \sum_{k=1}^{n} k = \frac{n(n+1)}{2}
 ```
 
+### Blocks
+
+The first line of a block starts with `$$`, and the last line ends with `$$`. A block can contain empty lines. It can be in a list, in a quote, or in an aside.
+
+If the line has other text, the formula is a part of the paragraph, as in `The sum $$a+b$$ is positive.` A formula in a paragraph can continue on the next line.
+
+### Errors
+
+The build stops if Bouze cannot read a formula, or if no line closes a block:
+
+```text
+error: markdown: /_content/index.md(9): formula: unknown command '\fracc'
+/_content/index.md(14): formula: the block is not closed by a line that ends with $$
+```
+
 ### Prices
 
 The `$` that opens a formula has no space after it. The `$` that closes it has no space before it and no digit after it. Thus `$5 and $10` stays text. Write `\$` for a dollar sign that must stay text, as in `from \$5 to 10\$`.
