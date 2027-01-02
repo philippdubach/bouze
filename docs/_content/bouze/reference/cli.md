@@ -20,6 +20,12 @@ A bare positional argument is treated as a shorthand for `-s` / `--source`:
 bouze docs
 ```
 
+The program stops if the first argument is a word, and there is no command and no folder with this name:
+
+```text
+error: unknown command 'watch'; expected 'build', 'serve', 'help', 'version' or a folder
+```
+
 ## Options
 
 | Flag | Default | Description |

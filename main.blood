@@ -1,15 +1,31 @@
 namespace bouze
 
+priv fn is_command(name: str) -> bool {
+    name == "build" || name == "serve" || name == "help" || name == "version"
+}
+
+/// Stop if the first argument is a word, and there is no command and no folder with this name.
+pub fn check_command(args: Vec<str>) needs { std.sys.Fs } fails { BouzeError } {
+    if args.is_empty() || is_command(args[0]) {
+        return ()
+    }
+    let name = args[0]
+    if name.is_empty() || name.starts_with("-") || name.contains("/") || name.contains("\\") {
+        return ()
+    }
+    let kind = try { std.sys.Fs.stat(std.sys.Fs.resolve(name)?)?.kind }
+    if !(kind is .Ok(.Dir)) {
+        fail err("unknown command '$name'; expected 'build', 'serve', 'help', 'version' or a folder")
+    }
+}
+
 pub fn parse_cli_args(args: Vec<str>) -> BuildOptions fails { BouzeError } {
     let opts = BuildOptions.default()
     let drafts_set = false
     let i: u64 = 0
-    if !args.is_empty() && !args[0].starts_with("-") {
-        let cmd = args[0]
-        if cmd == "build" || cmd == "serve" || cmd == "help" || cmd == "version" {
-            opts.command = cmd.clone()
-            i = 1
-        }
+    if !args.is_empty() && is_command(args[0]) {
+        opts.command = args[0].clone()
+        i = 1
     }
     while i < args.len() {
         let a = args[i]
@@ -100,6 +116,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
         let code: u8 = try {
+            check_command(args)?
             let opts = parse_cli_args(args)?
             if opts.command == "help" {
                 let _ = try { std.sys.Stdio.write_out(help_text())? }
@@ -156,5 +173,22 @@ test "other options of Douze and unknown options stop the program" {
     ] {
         let r = try { parse_cli_args([option.clone(), "UTC"])? }
         assert r is .Err(e) && e.msg == msg
+    }
+}
+
+test "a word that is no command and no folder stops the program" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("my docs")?
+        std.sys.write_text("bouze.yml", "")?
+        std.sys.Fs.symlink("my docs", "docs")?
+        std.sys.Fs.symlink("bouze.yml", "file")?
+        for name in ["watch", "größe", "my", "bouze.yml", "file"] {
+            let r = try { check_command([name.clone(), "--quiet"])? }
+            assert r is .Err(e) && e.msg == "unknown command '$name'; expected 'build', 'serve', 'help', 'version' or a folder"
+        }
+        let _ = check_command([])?
+        for name in ["", ".", "my docs", "docs", "sites/watch", "sites\\watch", "./watch", "--quiet", "build", "serve", "help", "version"] {
+            let _ = check_command([name.clone()])?
+        }
     }
 }
