@@ -86,7 +86,7 @@ pub fn MdInlines.new() -> MdInlines {
 
 /// The bytes that can start an inline element, and the bytes of an address without brackets: the `:` of `https://a.io`, the first
 /// `.` of `www.a.io`, and the `@` of `me@a.io`.
-priv const MD_INLINE_MARKS: std.bytes.ByteSet = std.bytes.ByteSet.of(b"\\`*_~[]!&<\n:.@")
+priv const MD_INLINE_MARKS: std.bytes.ByteSet = std.bytes.ByteSet.of(b"\\`*_~[]!&<\n:.@\x1E")
 
 /// Find the inline elements in the text of a block. `links` has the link definitions of the Markdown text.
 pub fn MdInlines.parse(mut p: MdInlines, text: [u8], links: Map<str, MdTarget>, mut decoded: Vec<u8>) {
@@ -211,6 +211,15 @@ pub fn MdInlines.parse(mut p: MdInlines, text: [u8], links: Map<str, MdTarget>, 
             '@' => {
                 has_mail = true
                 i = i + 1
+            }
+            RAW_REGION_MARKER => {
+                let end = raw_region_end(text, i) ?? 0
+                if end > 0 {
+                    p.push_text(from, i)
+                    p.push(.Html { text: MdSpan { start: i + 1, end: end - 1 } })
+                    from = end
+                }
+                i = if end > 0 { end } else { i + 1 }
             }
             _ => i = i + 1
         }

@@ -1,0 +1,44 @@
+namespace bouze
+
+test "the HTML of a tag or a shortcode stays as it is" {
+    let table = r##"
+-- As a block, also between two lines of a paragraph
+␞<b>␝␝*a*</b>␞ => <b>¶¶*a*</b>¶
+a¶  ␞<b>*b*</b>␞  ¶c => <p>a</p>¶<b>*b*</b>¶<p>c</p>¶
+- ␞<b>␝</b>␞¶  c¶- d => <ul>¶<li>¶<b>¶</b>¶c</li>¶<li>d</li>¶</ul>¶
+> ␞# a␝␝# b␞¶c => <blockquote>¶# a¶¶# b¶</blockquote>¶<p>c</p>¶
+-- In a line of text, and in a table
+␞<b>␝*a*</b>␞ *b* [␞<i>]</i>␞](/c) => <p><b>¶*a*</b> <em>b</em> <a href="/c"><i>]</i></a></p>¶
+| ␞<b>|</b>␞ |¶|---| => <table>¶<thead>¶<tr>¶<th><b>|</b></th>¶</tr>¶</thead>¶</table>¶
+-- In code, and without an end
+`␞<b>␝</b>␞`¶¶    ␞<b>␝</b>␞ => <p><code>&lt;b&gt;¶&lt;/b&gt;</code></p>¶<pre><code>&lt;b&gt;¶&lt;/b&gt;¶</code></pre>¶
+␞*a*¶␞<b>␞ b => <p><em>a</em>¶<b> b</p>¶
+"##
+    for (source, html) in md_rows(table) { std.r#test.assert_eq_str(source, render_markdown_basic(source), html) }
+}
+
+test "a code fence with a diagram or a chart is a figure" {
+    for (lang, class, pre, code) in [
+        ("mermaid", "diagram", "mermaid", "flowchart LR\n  A --> B"),
+        ("DOT", "diagram", "graphviz", "digraph { A -> B }"),
+        ("graphviz", "diagram", "graphviz", "digraph { A -> B }"),
+        ("chart", "chart", "chart", "type: bar\nlabels: [A, B]\nseries:\n  - name: n\n    values: [1, 2]"),
+    ] {
+        let source = "> ~~~$lang title=\"*a* &amp; b\"\n> ${code.replace("\n", "\n> ")}\n> ~~~"
+        let opts = MarkdownOptions.default()
+        let text = html_encode(code)
+        std.r#test.assert_eq_str(lang, render_markdown(source, opts), "<blockquote>\n<pre><code class=\"language-$lang\" data-meta=\"title=&quot;*a* &amp; b&quot;\">$text\n</code></pre>\n</blockquote>\n")
+        opts.mermaid = true
+        opts.graphviz = true
+        opts.charts = true
+        let html = render_markdown(source, opts)
+        assert html.starts_with("<blockquote>\n<figure class=\"$class\"><div tabindex=\"0\" style=\"overflow-x:auto\"><svg")
+        assert html.ends_with("</div><figcaption>*a* &amp; b</figcaption><pre class=\"$pre\" hidden>$text\n</pre></figure>\n</blockquote>\n")
+    }
+}
+
+test "the class of code has the prefix from the options" {
+    let opts = MarkdownOptions.default()
+    opts.code_class_prefix = "\"x\" "
+    assert render_markdown("~~~a\n~~~", opts) == "<pre><code class=\"&quot;x&quot; a\"></code></pre>\n"
+}

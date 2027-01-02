@@ -1,10 +1,13 @@
 namespace bouze
 
+/// The HTML of Markdown text, with the default options of Bouze.
+pub fn render_markdown_basic(src: str) -> str { render_markdown(src, MarkdownOptions.default()) }
+
 /// The HTML of Markdown text: CommonMark, and the tables, task lists, deleted text, and links of GitHub. HTML in the Markdown
 /// text stays as it is.
-pub fn render_markdown_basic(src: str) -> str {
+pub fn render_markdown(src: str, opts: MarkdownOptions) -> str {
     // CommonMark replaces U+0000
-    if src.contains("\0") { return render_markdown_basic(src.replace("\0", "\u{FFFD}")) }
+    if src.contains("\0") { return render_markdown(src.replace("\0", "\u{FFFD}"), opts) }
     let w = MdWriter {
         doc: parse_md_blocks(src),
         inlines: MdInlines.new(),
@@ -15,8 +18,9 @@ pub fn render_markdown_basic(src: str) -> str {
         image_depth: 0,
         image_title: .None,
     }
-    w.write_blocks()
-    w.out.into_str_lossy()
+    w.write_blocks(opts)
+    let html = w.out.into_str_lossy()
+    if raw_region_has_markers(src) { raw_region_strip_markers(html) } else { html }
 }
 
 priv struct MdWriter {
@@ -35,10 +39,10 @@ priv struct MdWriter {
 }
 
 /// Write the blocks of the page. Thousands of quotes can be in one another, so this function does not call itself.
-priv fn MdWriter.write_blocks(mut w: MdWriter) {
+priv fn MdWriter.write_blocks(mut w: MdWriter, opts: MarkdownOptions) {
     let id = w.doc.blocks[0].first
     while id != 0 {
-        w.start_block(id)
+        w.start_block(id, opts)
         if w.doc.blocks[id].first != 0 {
             id = w.doc.blocks[id].first
             continue
@@ -53,7 +57,7 @@ priv fn MdWriter.write_blocks(mut w: MdWriter) {
 }
 
 /// Write the start of a block that has blocks, or the full block.
-priv fn MdWriter.start_block(mut w: MdWriter, id: u64) {
+priv fn MdWriter.start_block(mut w: MdWriter, id: u64, opts: MarkdownOptions) {
     let b = w.doc.blocks[id]
     match b.kind {
         .Page => ()
@@ -90,15 +94,18 @@ priv fn MdWriter.start_block(mut w: MdWriter, id: u64) {
         }
         .Rule => w.out.push_bytes(b"<hr />\n")
         .Code { info } => {
-            w.out.push_bytes(b"<pre><code")
-            let lang = code_language(info.of(w.doc.text.view_of()))
-            if !lang.is_empty() {
-                w.out.push_bytes(b" class=\"language-")
-                push_md_text(mut w.out, std.bytes.of_str(lang))
-                w.out.push('"')
+            let (lang, meta) = code_info(info.of(w.doc.text.view_of()))
+            let code = b.text.of(w.doc.text.view_of())
+            if render_diagram(lang, meta, code, opts) is .Some(figure) {
+                w.out.push_str(figure)
+                w.out.push('\n')
+                return
             }
+            w.out.push_bytes(b"<pre><code")
+            if !lang.is_empty() { push_md_attribute(mut w.out, " class", "${opts.code_class_prefix}$lang") }
+            if !meta.is_empty() { push_md_attribute(mut w.out, " data-meta", meta) }
             w.out.push('>')
-            push_md_text(mut w.out, b.text.of(w.doc.text.view_of()))
+            push_md_text(mut w.out, code)
             w.out.push_bytes(b"</code></pre>\n")
         }
         .Html => w.out.push_bytes(b.text.of(w.doc.text.view_of()))
@@ -121,12 +128,22 @@ pub fn is_md_punctuation(b: u8) -> bool {
     b > ' ' && b < 0x7Fu8 && !std.text.is_ascii_alnum(b)
 }
 
-/// The first word after a code fence, with its escapes and character references decoded.
-priv fn code_language(info: [u8]) -> str {
-    let text: Vec<u8> = []
-    push_md_decoded(mut text, info, true)
-    for word in text.into_str_lossy().split_whitespace() { return word.clone() }
-    ""
+/// The language after a code fence, and the text after the language, such as `{1,3} title="a.js"`. The language ends at a
+/// space or at a `{`.
+priv fn code_info(info: [u8]) -> (str, str) {
+    let decoded: Vec<u8> = []
+    push_md_decoded(mut decoded, info, true)
+    let text = decoded.into_str_lossy()
+    let end: u64 = 0
+    while end < text.len() && !std.text.is_ascii_space(text.byte(end)) && text.byte(end) != '{' { end = end + 1 }
+    (text[0..end].clone(), text[end..text.len()].trim())
+}
+
+priv fn push_md_attribute(mut out: Vec<u8>, name: str, value: str) {
+    out.push_str(name)
+    out.push_bytes(b"=\"")
+    push_md_text(mut out, std.bytes.of_str(value))
+    out.push('"')
 }
 
 /// Write `text` with its character references decoded. If `escapes` is true, write `\*` as `*`, too.
@@ -409,9 +426,10 @@ test "the HTML of each Markdown element" {
         ("-\n- # a", "<ul>\n<li></li>\n<li>\n<h1>a</h1>\n</li>\n</ul>\n"),
         ("- [ ] a\n- [x] b", "<ul>\n<li><input disabled=\"\" type=\"checkbox\"> a</li>\n<li><input checked=\"\" disabled=\"\" type=\"checkbox\"> b</li>\n</ul>\n"),
         ("- [x] a\n\n- b", "<ul>\n<li><p><input checked=\"\" disabled=\"\" type=\"checkbox\"> a</p>\n</li>\n<li><p>b</p>\n</li>\n</ul>\n"),
-        // Code, with escapes and character references in the language
-        ("```js title=\"a\"\n<a> && \"b\"\n```", "<pre><code class=\"language-js\">&lt;a&gt; &amp;&amp; &quot;b&quot;\n</code></pre>\n"),
-        ("``` c\\+\\+&#32;x\n```\n~~~ &auml;\\&auml;\n~~~", "<pre><code class=\"language-c++\"></code></pre>\n<pre><code class=\"language-ä&amp;auml;\"></code></pre>\n"),
+        // Code, with escapes and character references in the language and in the text after it
+        ("```js title=\"a\"\n<a> && \"b\"\n```", "<pre><code class=\"language-js\" data-meta=\"title=&quot;a&quot;\">&lt;a&gt; &amp;&amp; &quot;b&quot;\n</code></pre>\n"),
+        ("~~~\tjs{1,3}  a\\*&lt; \n~~~\n```{1}\n```", "<pre><code class=\"language-js\" data-meta=\"{1,3}  a*&lt;\"></code></pre>\n<pre><code data-meta=\"{1}\"></code></pre>\n"),
+        ("``` c\\+\\+&#32;x\n```\n~~~ &auml;\\&auml;\n~~~", "<pre><code class=\"language-c++\" data-meta=\"x\"></code></pre>\n<pre><code class=\"language-ä&amp;auml;\"></code></pre>\n"),
         ("``` &amp&notit;&#x41;&#x110000;&#0;&#;&#x;&#12345678;&\n```", "<pre><code class=\"language-&amp;amp&amp;notit;A\u{FFFD}\u{FFFD}&amp;#;&amp;#x;&amp;#12345678;&amp;\"></code></pre>\n"),
         // Tables: a row can have fewer or more cells than the header
         ("| a | b | c | d |\n|-|:-|-:|:-:|\n| `1\\|2` |\n| 1 | 2 | 3 | 4 | 5 |", "<table>\n<thead>\n<tr>\n<th>a</th>\n<th style=\"text-align: left;\">b</th>\n<th style=\"text-align: right;\">c</th>\n<th style=\"text-align: center;\">d</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><code>1|2</code></td>\n<td style=\"text-align: left;\"></td>\n<td style=\"text-align: right;\"></td>\n<td style=\"text-align: center;\"></td>\n</tr>\n<tr>\n<td>1</td>\n<td style=\"text-align: left;\">2</td>\n<td style=\"text-align: right;\">3</td>\n<td style=\"text-align: center;\">4</td>\n</tr>\n</tbody>\n</table>\n"),

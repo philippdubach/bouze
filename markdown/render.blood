@@ -83,16 +83,16 @@ pub fn raw_region_strip_markers(html: str) -> str {
     buf.to_str() ?? html.clone()
 }
 
+/// The position after the raw region that starts at `at`. A raw region has no line end.
+pub fn raw_region_end(text: [u8], at: u64) -> Option<u64> {
+    let end = std.bytes.find_byte2(text, at + 1, text.len, RAW_REGION_MARKER, '\n')
+    if end == text.len || text[end] == '\n' { .None } else { .Some(end + 1) }
+}
+
 /// Check whether `s` contains any raw-region marker byte (`0x1E` or `0x1D`).
 pub fn raw_region_has_markers(s: str) -> bool {
     let raw: [u8] = s
-    for i in 0..raw.len() {
-        let b = raw[i]
-        if b == RAW_REGION_MARKER || b == RAW_REGION_NEWLINE {
-            return true
-        }
-    }
-    false
+    std.bytes.find_byte2(raw, 0, raw.len, RAW_REGION_MARKER, RAW_REGION_NEWLINE) < raw.len
 }
 
 /// If `line` consists of an optional Markdown container prefix (indentation, `>`, list marker)
@@ -765,6 +765,26 @@ priv fn render_tabs_container(
 
     out.push_str("</div>")
     out.to_str() ?? ""
+}
+
+/// The HTML of a code fence that is a diagram or a chart. There is no result for other code.
+pub fn render_diagram(lang: str, meta: str, code: [u8], opts: MarkdownOptions) -> Option<str> {
+    let kind = to_ascii_lower(lang)
+    let is_diagram = match kind {
+        "mermaid" => opts.mermaid
+        "dot" | "graphviz" => opts.graphviz
+        "chart" => opts.charts
+        _ => false
+    }
+    if !is_diagram { return .None }
+    let source = std.text.from_utf8_lossy(code)
+    let title = extract_fence_title(meta)
+    if kind == "chart" { return .Some(wrap_diagram_figure("chart", "chart", render_chart_svg(source, title), title, source)) }
+    if kind != "mermaid" { return .Some(wrap_diagram_figure("diagram", "graphviz", render_graphviz_svg(source, title), title, source)) }
+    let svg = try { mermaid.render_svg_bare(source, mermaid.Style.light())? } catch {
+        _ => "<svg role=\"img\" width=\"200\" height=\"40\"><text x=\"10\" y=\"24\">Mermaid diagram</text></svg>"
+    }
+    .Some(wrap_diagram_figure("diagram", "mermaid", svg, title, source))
 }
 
 priv fn wrap_diagram_figure(fig_class: str, pre_class: str, svg: str, title: str, raw_src: str) -> str {

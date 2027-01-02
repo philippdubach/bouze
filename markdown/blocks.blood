@@ -252,6 +252,11 @@ priv fn MdParser.start_block(mut p: MdParser, line: [u8], kept: u64) -> MdStart 
     let rest = line[p.next..line.len]
     let b = rest[0]
     if in_paragraph && (b == '|' || b == ':' || b == '-') && p.start_table(rest, kept) { return .Closed }
+    if b == RAW_REGION_MARKER && raw_region_end(rest, 0) is .Some(end) && md_is_blank(rest[end..rest.len]) {
+        let id = p.add_block(kept, .Html, .Line)
+        p.doc.blocks[id].text = p.push_line(rest[1..end - 1])
+        return .Closed
+    }
     if b == '>' {
         let _ = p.take_quote_mark(line)
         let _ = p.add_block(kept, .Quote, .Quote)
@@ -259,8 +264,7 @@ priv fn MdParser.start_block(mut p: MdParser, line: [u8], kept: u64) -> MdStart 
     }
     if b == '#' && md_heading(rest) is .Some((level, text)) {
         let id = p.add_block(kept, .Heading { level }, .Line)
-        p.doc.text.push_bytes(text.of(rest))
-        p.doc.blocks[id].text.end = p.doc.text.len()
+        p.doc.blocks[id].text = p.push_text(text.of(rest))
         return .Closed
     }
     if b == '`' || b == '~' {
@@ -268,11 +272,8 @@ priv fn MdParser.start_block(mut p: MdParser, line: [u8], kept: u64) -> MdStart 
         if length >= 3 && (b == '~' || !md_has(rest[length..rest.len], '`')) {
             let info = md_trim(rest, MdSpan { start: length, end: rest.len })
             let id = p.add_block(kept, .Rule, .Fence { mark: b, length, indent: p.indent })
-            let start = p.doc.text.len()
-            p.doc.text.push_bytes(info.of(rest))
-            let end = p.doc.text.len()
-            p.doc.blocks[id].kind = .Code { info: MdSpan { start, end } }
-            p.doc.blocks[id].text = MdSpan { start: end, end }
+            p.doc.blocks[id].kind = .Code { info: p.push_text(info.of(rest)) }
+            p.doc.blocks[id].text = p.end_span()
             return .Closed
         }
     }
@@ -339,6 +340,20 @@ priv fn MdParser.add_block(mut p: MdParser, kept: u64, kind: MdKind, rule: MdOpe
 }
 
 priv fn MdParser.end_span(p: MdParser) -> MdSpan { MdSpan { start: p.doc.text.len(), end: p.doc.text.len() } }
+
+/// Add a part of a line to `doc.text`.
+priv fn MdParser.push_text(mut p: MdParser, text: [u8]) -> MdSpan {
+    let start = p.doc.text.len()
+    p.doc.text.push_bytes(text)
+    MdSpan { start, end: p.doc.text.len() }
+}
+
+/// Add a line to `doc.text`.
+priv fn MdParser.push_line(mut p: MdParser, text: [u8]) -> MdSpan {
+    let start = p.push_text(text).start
+    p.doc.text.push('\n')
+    MdSpan { start, end: p.doc.text.len() }
+}
 
 /// Close the open blocks after the first `kept`.
 priv fn MdParser.close_to(mut p: MdParser, kept: u64) {
@@ -619,7 +634,7 @@ priv fn md_fence_closes(line: [u8], mark: u8, length: u64) -> bool {
     run >= length && md_is_blank(line[run..line.len])
 }
 
-/// Add the cells of a table row to `cells`. A `|` in a code span or after a `\` is a part of a cell.
+/// Add the cells of a table row to `cells`. A `|` in a code span, in a raw region, or after a `\` is a part of a cell.
 /// The result is true if the row has a `|` between or around its cells.
 pub fn md_split_row(row: [u8], mut cells: Vec<MdSpan>) -> bool {
     let first = cells.len()
@@ -640,6 +655,7 @@ pub fn md_split_row(row: [u8], mut cells: Vec<MdSpan>) -> bool {
                 i = i + 1
                 start = i
             }
+            RAW_REGION_MARKER => i = raw_region_end(row, i) ?? i + 1
             _ => i = i + 1
         }
     }
