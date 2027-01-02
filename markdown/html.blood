@@ -10,21 +10,25 @@ pub fn render_markdown(src: str, extensions: MdExtensions, opts: MarkdownOptions
     if src.contains("\0") { return render_markdown(src.replace("\0", "\u{FFFD}"), extensions, opts) }
     let w = MdWriter {
         doc: parse_md_blocks(src, extensions),
-        inlines: MdInlines.new(),
+        inlines: MdInlines.new(extensions.math),
         out: Vec.with_capacity(src.len() + src.len() / 4 + 64),
         text: MdSpan { start: 0, end: 0 },
+        line: 0,
+        line_at: 0,
         tags: [],
         in_link: false,
         image_depth: 0,
         image_title: .None,
         has_tabs: false,
+        math_link: "<link rel=\"stylesheet\" href=\"${html_encode(math_css_url(opts.math))}\">",
         warnings: [],
+        errors: [],
     }
     w.write_blocks(opts)
-    let MdWriter { out, has_tabs, warnings, .. } = move w
+    let MdWriter { out, has_tabs, math_link, warnings, errors, .. } = move w
     let html = out.into_str_lossy()
     if raw_region_has_markers(src) { html = raw_region_strip_markers(html) }
-    MarkdownRenderOutput { html: move html, has_tabs, has_math: false, warnings: move warnings, broken_links: [] }
+    MarkdownRenderOutput { html: move html, has_tabs, has_math: math_link.is_empty(), warnings: move warnings, errors: move errors, broken_links: [] }
 }
 
 priv struct MdWriter {
@@ -33,6 +37,9 @@ priv struct MdWriter {
     out: Vec<u8>,
     /// The text of the block that `inlines` has, as a part of `doc.text`.
     text: MdSpan,
+    /// The line of the position `line_at` in this text.
+    line: u64,
+    line_at: u64,
     /// The open `<em>`, `<strong>`, and `<del>`.
     tags: Vec<MdTag>,
     in_link: bool,
@@ -41,7 +48,10 @@ priv struct MdWriter {
     /// The title of the image, which comes after `alt`.
     image_title: Option<MdSpan>,
     has_tabs: bool,
+    /// The link to the style sheet for formulas. It goes before the first formula, and then it is empty.
+    math_link: str,
     warnings: Vec<TextError>,
+    errors: Vec<TextError>,
 }
 
 /// Add a warning about the line `line` of the text. The first line is 0.
@@ -90,7 +100,7 @@ priv fn MdWriter.start_block(mut w: MdWriter, id: u64, opts: MarkdownOptions) {
             let tight = w.doc.blocks[parent.parent].kind is .List { tight: true, .. }
             if !tight { w.out.push_bytes(b"<p>") }
             if parent.first == id && parent.kind is .Item { task } { w.write_checkbox(task) }
-            w.write_text(b.text)
+            w.write_text(b.text, b.line)
             if !tight { w.out.push_bytes(b"</p>") }
             if !tight || b.next != 0 { w.out.push('\n') }
         }
@@ -98,7 +108,7 @@ priv fn MdWriter.start_block(mut w: MdWriter, id: u64, opts: MarkdownOptions) {
             w.out.push_bytes(b"<h")
             w.out.push('0' + level)
             w.out.push('>')
-            w.write_text(b.text)
+            w.write_text(b.text, b.line)
             w.out.push_bytes(b"</h")
             w.out.push('0' + level)
             w.out.push_bytes(b">\n")
@@ -106,6 +116,10 @@ priv fn MdWriter.start_block(mut w: MdWriter, id: u64, opts: MarkdownOptions) {
         .Rule => w.out.push_bytes(b"<hr />\n")
         .Code { info } => {
             let (lang, meta) = code_info(info.of(w.doc.text.view_of()))
+            if w.inlines.math && std.text.ascii_lower_str(lang) == "math" {
+                w.write_formula_block(b.text, b.line + 1)
+                return
+            }
             let code = b.text.of(w.doc.text.view_of())
             if render_diagram(lang, meta, code, opts) is .Some(figure) {
                 w.out.push_str(figure)
@@ -120,7 +134,7 @@ priv fn MdWriter.start_block(mut w: MdWriter, id: u64, opts: MarkdownOptions) {
             w.out.push_bytes(b"</code></pre>\n")
         }
         .Html => w.out.push_bytes(b.text.of(w.doc.text.view_of()))
-        .Table { columns, rows } => w.write_table(columns, rows)
+        .Table { columns, rows } => w.write_table(columns, rows, b.line)
         .Aside { name, id } => {
             let kind = w.aside_kind(std.text.from_utf8_lossy(name.of(w.doc.text.view_of())), b.line, opts.aside)
             w.start_aside(b, kind, id, opts)
@@ -131,6 +145,8 @@ priv fn MdWriter.start_block(mut w: MdWriter, id: u64, opts: MarkdownOptions) {
         }
         .Tabs => w.start_tabs(b.text, opts)
         .Tab { id } => w.start_tab(b.text, id)
+        .Formula { closed: true } => w.write_formula_block(b.text, b.line)
+        .Formula { .. } => w.errors.push(TextError { line: b.line + 1, col: 0, msg: "formula: the block is not closed by a line that ends with $$$$" })
     }
 }
 
@@ -232,7 +248,8 @@ priv fn MdWriter.write_checkbox(mut w: MdWriter, task: MdTask) {
     }
 }
 
-priv fn MdWriter.write_table(mut w: MdWriter, columns: MdSpan, rows: MdSpan) {
+/// Write a table. `line` is the line of its header.
+priv fn MdWriter.write_table(mut w: MdWriter, columns: MdSpan, rows: MdSpan, line: u64) {
     w.out.push_bytes(b"<table>\n<thead>\n")
     for row in rows.start..rows.end {
         let is_header = row == rows.start
@@ -242,7 +259,9 @@ priv fn MdWriter.write_table(mut w: MdWriter, columns: MdSpan, rows: MdSpan) {
         for i in 0..columns.len() {
             // A row can have fewer cells than the header
             let cell = if i < cells.len() { w.doc.cells[cells.start + i] } else { MdSpan { start: 0, end: 0 } }
-            w.write_cell(if is_header { b"th" } else { b"td" }, w.doc.aligns[columns.start + i], cell)
+            // The delimiter row is after the header
+            let cell_line = if is_header { line } else { line + 1 + row - rows.start }
+            w.write_cell(if is_header { b"th" } else { b"td" }, w.doc.aligns[columns.start + i], cell, cell_line)
         }
         w.out.push_bytes(b"</tr>\n")
         if is_header { w.out.push_bytes(b"</thead>\n") }
@@ -251,7 +270,7 @@ priv fn MdWriter.write_table(mut w: MdWriter, columns: MdSpan, rows: MdSpan) {
     w.out.push_bytes(b"</table>\n")
 }
 
-priv fn MdWriter.write_cell(mut w: MdWriter, name: [u8], align: MdAlign, cell: MdSpan) {
+priv fn MdWriter.write_cell(mut w: MdWriter, name: [u8], align: MdAlign, cell: MdSpan, line: u64) {
     w.out.push('<')
     w.out.push_bytes(name)
     match align {
@@ -261,15 +280,17 @@ priv fn MdWriter.write_cell(mut w: MdWriter, name: [u8], align: MdAlign, cell: M
         .Center => w.out.push_bytes(b" style=\"text-align: center;\"")
     }
     w.out.push('>')
-    w.write_text(cell)
+    w.write_text(cell, line)
     w.out.push_bytes(b"</")
     w.out.push_bytes(name)
     w.out.push_bytes(b">\n")
 }
 
-/// Write the text of a block or a table cell. `text` is a part of `doc.text`.
-pub fn MdWriter.write_text(mut w: MdWriter, text: MdSpan) {
+/// Write the text of a block or a table cell. `text` is a part of `doc.text`, and it starts in the line `line`.
+pub fn MdWriter.write_text(mut w: MdWriter, text: MdSpan, line: u64) {
     w.parse_text(text)
+    w.line = line
+    w.line_at = 0
     for i in 0..w.inlines.events.len() { w.write_inline(w.inlines.events[i]) }
 }
 
@@ -311,6 +332,12 @@ priv fn MdWriter.write_inline(mut w: MdWriter, event: MdInline) {
             w.out.push_bytes(b"</code>")
         }
         .Html { text } => w.out.push_bytes(text.of(source))
+        .Formula { text, display } => {
+            // Only the lines after the formula before this one: a text can have thousands of formulas
+            w.line = w.line + std.bytes.count_byte(source[w.line_at..text.start], '\n')
+            w.line_at = text.start
+            w.write_formula(std.text.from_utf8_lossy(text.of(source)), display, w.line)
+        }
         .Autolink { text, .. } if w.in_link => push_md_text(mut w.out, text.of(decoded))
         .Autolink { url, text } => {
             w.out.push_bytes(b"<a href=\"")
@@ -375,6 +402,7 @@ priv fn MdWriter.write_alt(mut w: MdWriter, event: MdInline) {
         .Decoded { text } => push_md_text(mut w.out, text.of(decoded))
         .Code { text } => push_md_code(mut w.out, text.of(source))
         .Html { text } => push_md_text(mut w.out, text.of(source))
+        .Formula { text, .. } => push_md_text(mut w.out, text.of(source))
         .Autolink { text, .. } => push_md_text(mut w.out, text.of(decoded))
         .Break { .. } => w.out.push(' ')
         .Image { .. } => w.image_depth = w.image_depth + 1

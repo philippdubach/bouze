@@ -30,9 +30,11 @@ pub enum MdTask { None, Open, Done }
 pub struct MdExtensions {
     /// Asides such as `:::note`, tabs such as `::::tabs`, and alerts such as `> [!NOTE]`.
     pub containers: bool,
+    /// Formulas such as `$x$` and `$$x$$`.
+    pub math: bool,
 }
 
-pub fn MdExtensions.none() -> MdExtensions { MdExtensions { containers: false } }
+pub fn MdExtensions.none() -> MdExtensions { MdExtensions { containers: false, math: false } }
 
 @derive(Copy)
 pub enum MdKind {
@@ -58,6 +60,8 @@ pub enum MdKind {
     Tabs,
     /// `:::tab[Label] {#id}` in a group of tabs. The text of the block is the label.
     Tab { id: MdSpan },
+    /// A formula between `$$` and `$$`. `closed` is false if the second `$$` is missing.
+    Formula { closed: bool },
 }
 
 /// A block of a Markdown text. `parent`, `prev`, `next`, `first`, and `last` are positions in `MdDoc.blocks`; 0 is no block.
@@ -121,6 +125,8 @@ priv enum MdOpenRule {
     Table,
     /// The block ends at a line with this many colons, or with more.
     Container { length: u64 },
+    /// The block ends at a line with `$$` at its end.
+    Formula,
 }
 
 priv struct MdParser {
@@ -195,7 +201,7 @@ priv fn MdParser.read_line(mut p: MdParser, line: [u8]) {
         // All lists and items go on after an empty line, so only the innermost block needs a check
         if p.at == line.len && p.open[p.open.len() - 1].quotes <= kept { kept = p.open.len() - 1 }
         let goes_on = match p.open[kept].rule {
-            .Page | .List { .. } => true
+            .Page | .List { .. } | .Formula => true
             .Quote => p.take_quote_mark(line)
             .Item { indent } => {
                 // An item can start with only one empty line
@@ -232,7 +238,7 @@ priv fn MdParser.read_line(mut p: MdParser, line: [u8]) {
         kept = kept + 1
     }
     // The new blocks that start
-    while !p.blank && !(p.open[kept - 1].rule is .Fence { .. } | .IndentedCode | .Html { .. }) {
+    while !p.blank && !(p.open[kept - 1].rule is .Fence { .. } | .IndentedCode | .Html { .. } | .Formula) {
         match p.start_block(line, kept) {
             .None => break
             .Closed => return
@@ -253,6 +259,16 @@ priv fn MdParser.read_line(mut p: MdParser, line: [u8]) {
             if md_html_closes(line[p.at..line.len], rule) { p.close_to(kept - 1) }
         }
         .Table => p.add_row(line[p.next..line.len])
+        .Formula => {
+            let end = md_trim(line, MdSpan { start: p.at, end: line.len }).end
+            if std.bytes.ends_with(line[p.at..end], b"$$") {
+                let _ = p.push_line(line[p.at..end - 2])
+                p.doc.blocks[p.open[kept - 1].block].kind = .Formula { closed: true }
+                p.close_to(kept - 1)
+            } else {
+                p.add_text(line)
+            }
+        }
         // A line with only the mark of an item is not an empty line
         _ if p.blank => p.after_space = p.doc.blocks[p.open[kept - 1].block].line < p.line
         _ => {
@@ -286,6 +302,12 @@ priv fn MdParser.start_block(mut p: MdParser, line: [u8], kept: u64) -> MdStart 
         return .Closed
     }
     if b == ':' && p.extensions.containers && p.start_container(rest, kept) { return .Closed }
+    if b == '$' && p.extensions.math && md_formula_block(rest) is .Some(closed) {
+        let id = p.add_block(kept, .Formula { closed }, if closed { .Line } else { .Formula })
+        let end = md_trim(rest, MdSpan { start: 2, end: rest.len }).end
+        p.doc.blocks[id].text = p.push_line(rest[2..if closed { end - 2 } else { end }])
+        return .Closed
+    }
     if b == '>' {
         let _ = p.take_quote_mark(line)
         let _ = p.add_block(kept, .Quote, .Quote)
@@ -424,7 +446,7 @@ priv fn MdParser.close_to(mut p: MdParser, kept: u64) {
             }
             // The empty lines in a quote or a container are not between the blocks around it
             .Quote | .Container { .. } => p.after_space = false
-            .Fence { .. } => p.doc.blocks[id].text.end = p.doc.text.len()
+            .Fence { .. } | .Formula => p.doc.blocks[id].text.end = p.doc.text.len()
             .IndentedCode | .Html { .. } => {
                 // The empty lines at the end are after the block. The text of an HTML block keeps them.
                 let start = p.doc.blocks[id].text.start
@@ -515,7 +537,7 @@ priv fn MdParser.take_definitions(mut p: MdParser, id: u64) {
 priv fn MdParser.start_table(mut p: MdParser, line: [u8], kept: u64) -> bool {
     let columns: Vec<MdAlign> = []
     let cells: Vec<MdSpan> = []
-    let _ = md_split_row(line, mut cells)
+    let _ = md_split_row(line, p.extensions.math, mut cells)
     for cell in cells {
         let .Some(align) = md_column_align(cell.of(line)) else { return false }
         columns.push(align)
@@ -524,7 +546,7 @@ priv fn MdParser.start_table(mut p: MdParser, line: [u8], kept: u64) -> bool {
     let id = p.open[kept - 1].block
     let start = md_line_start(p.doc.text.view_of(), p.doc.blocks[id].text.start, p.doc.text.len() - 1)
     let header = p.doc.text.view_range(start, p.doc.text.len() - 1).to_vec()
-    if !md_split_row(header, mut cells) || cells.len() != columns.len() { return false }
+    if !md_split_row(header, p.extensions.math, mut cells) || cells.len() != columns.len() { return false }
     p.doc.text.truncate(start)
     // The table starts at the header
     p.line = p.line - 1
@@ -540,10 +562,10 @@ priv fn MdParser.start_table(mut p: MdParser, line: [u8], kept: u64) -> bool {
 /// Add a row to the innermost block, which is a table.
 priv fn MdParser.add_row(mut p: MdParser, row: [u8]) {
     let first = p.doc.cells.len()
-    let _ = md_split_row(row, mut p.doc.cells)
+    let _ = md_split_row(row, p.extensions.math, mut p.doc.cells)
     for i in first..p.doc.cells.len() {
         let start = p.doc.text.len()
-        md_push_cell(mut p.doc.text, p.doc.cells[i].of(row))
+        md_push_cell(mut p.doc.text, p.doc.cells[i].of(row), p.extensions.math)
         p.doc.cells[i] = MdSpan { start, end: p.doc.text.len() }
     }
     p.doc.rows.push(MdSpan { start: first, end: p.doc.cells.len() })
@@ -706,22 +728,23 @@ priv fn md_fence_closes(line: [u8], mark: u8, length: u64) -> bool {
     run >= length && md_is_blank(line[run..line.len])
 }
 
-/// Add the cells of a table row to `cells`. A `|` in a code span, in a raw region, or after a `\` is a part of a cell.
-/// The result is true if the row has a `|` between or around its cells.
-pub fn md_split_row(row: [u8], mut cells: Vec<MdSpan>) -> bool {
+/// Add the cells of a table row to `cells`. A `|` in a code span, in a formula, in a raw region, or after a `\` is a part of a
+/// cell. The result is true if the row has a `|` between or around its cells.
+priv fn md_split_row(row: [u8], math: bool, mut cells: Vec<MdSpan>) -> bool {
     let first = cells.len()
     let all = md_trim(row, MdSpan { start: 0, end: row.len })
     let start = all.start
     if start < all.end && row[start] == '|' { start = start + 1 }
-    let spans = MdCodeSpans.new()
+    let codes = MdCodeSpans.new()
     let i = start
     while i < all.end {
         match row[i] {
             '\\' => i = i + 2
             '`' => {
                 let run = md_run(row, i)
-                i = spans.end(row, i, run) ?? i + run
+                i = codes.end(row, i, run) ?? i + run
             }
+            '$' if math => i = md_formula_end(row, i, mut codes) ?? i + md_run(row, i)
             '|' => {
                 cells.push(md_cell(row, start, i))
                 i = i + 1
@@ -758,19 +781,30 @@ priv fn md_column_align(cell: [u8]) -> Option<MdAlign> {
     .Some(if left && right { .Center } else if left { .Left } else if right { .Right } else { .None })
 }
 
-/// Add the text of a cell, with `|` in place of `\|`.
-priv fn md_push_cell(mut out: Vec<u8>, cell: [u8]) {
+/// Add the text of a cell, with `|` in place of `\|`. Formulas and raw regions do not change.
+priv fn md_push_cell(mut out: Vec<u8>, cell: [u8], math: bool) {
+    let codes = MdCodeSpans.new()
+    let code_end: u64 = 0
     let from: u64 = 0
     let i: u64 = 0
     while i + 1 < cell.len {
-        if cell[i] == '\\' {
-            if cell[i + 1] == '|' {
-                out.push_bytes(cell[from..i])
-                from = i + 1
+        match cell[i] {
+            '\\' => {
+                if cell[i + 1] == '|' {
+                    out.push_bytes(cell[from..i])
+                    from = i + 1
+                }
+                i = i + 2
             }
-            i = i + 1
+            '`' if i >= code_end => {
+                let run = md_run(cell, i)
+                code_end = codes.end(cell, i, run) ?? 0
+                i = i + run
+            }
+            '$' if math && i >= code_end => i = md_formula_end(cell, i, mut codes) ?? i + md_run(cell, i)
+            RAW_REGION_MARKER => i = raw_region_end(cell, i) ?? i + 1
+            _ => i = i + 1
         }
-        i = i + 1
     }
     out.push_bytes(cell[from..cell.len])
 }

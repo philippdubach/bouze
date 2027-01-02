@@ -89,7 +89,7 @@ pub fn MdWriter.aside_kind(mut w: MdWriter, name: str, line: u64, opts: AsideOpt
 /// Write the start of an aside. The title of the block `b` is Markdown.
 pub fn MdWriter.start_aside(mut w: MdWriter, b: MdBlock, kind: str, id: MdSpan, opts: MarkdownOptions) {
     let start = w.out.len()
-    w.write_text(b.text)
+    w.write_text(b.text, b.line)
     let title = w.cut(start)
     // The label of the element is the text of the title
     w.write_plain_text(b.text)

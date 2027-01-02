@@ -6,6 +6,8 @@ pub struct MarkdownRenderOutput {
     pub has_math: bool,
     /// Problems in the text. The caller adds the name of the file and prints them.
     pub warnings: Vec<TextError>,
+    /// The errors that must stop the build, such as a formula with an unknown command.
+    pub errors: Vec<TextError>,
     /// The broken links if `broken-links` is `fail`. The caller stops the build.
     pub broken_links: Vec<str>,
 }
@@ -250,7 +252,7 @@ pub fn render_bouze_markdown_with_sources(
         }
     }
 
-    MarkdownRenderOutput { html: move restored, has_tabs, has_math, warnings: move warnings, broken_links: move broken_links }
+    MarkdownRenderOutput { html: move restored, has_tabs, has_math, warnings: move warnings, errors: [], broken_links: move broken_links }
 }
 
 priv fn add_placeholder(mut placeholders: Vec<str>, move html: str, block: bool) -> str {

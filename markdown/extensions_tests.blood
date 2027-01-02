@@ -9,7 +9,7 @@ a¶  ␞<b>*b*</b>␞  ¶c => <p>a</p>¶<b>*b*</b>¶<p>c</p>¶
 > ␞# a␝␝# b␞¶c => <blockquote>¶# a¶¶# b¶</blockquote>¶<p>c</p>¶
 -- In a line of text, and in a table
 ␞<b>␝*a*</b>␞ *b* [␞<i>]</i>␞](/c) => <p><b>¶*a*</b> <em>b</em> <a href="/c"><i>]</i></a></p>¶
-| ␞<b>|</b>␞ |¶|---| => <table>¶<thead>¶<tr>¶<th><b>|</b></th>¶</tr>¶</thead>¶</table>¶
+| ␞<b>|\|</b>␞ |¶|---| => <table>¶<thead>¶<tr>¶<th><b>|\|</b></th>¶</tr>¶</thead>¶</table>¶
 -- In code, and without an end
 `␞<b>␝</b>␞`¶¶    ␞<b>␝</b>␞ => <p><code>&lt;b&gt;¶&lt;/b&gt;</code></p>¶<pre><code>&lt;b&gt;¶&lt;/b&gt;¶</code></pre>¶
 ␞*a*¶␞<b>␞ b => <p><em>a</em>¶<b> b</p>¶
@@ -43,11 +43,14 @@ test "the class of code has the prefix from the options" {
     assert render_markdown("~~~a\n~~~", .none(), opts).html == "<pre><code class=\"&quot;x&quot; a\"></code></pre>\n"
 }
 
-/// The HTML of a text with all extensions. A warning is a line such as `! 1: text` after the HTML.
+/// The HTML of a text with all extensions. A warning is a line such as `! 1: text` after the HTML, and an error is a line such
+/// as `!! 1: text`. The link to the style sheet for formulas is `@`.
 fn extended_html(source: str, opts: MarkdownOptions) -> str {
-    let out = render_markdown(source, MdExtensions { containers: true }, opts)
-    let html = out.html
+    let out = render_markdown(source, MdExtensions { containers: true, math: true }, opts)
+    let html = out.html.replace("<link rel=\"stylesheet\" href=\"/assets/math/math.0257f140.css\">", "@")
+    assert out.has_math == html.contains("@")
     for w in out.warnings { html.push("! ${w.line}: ${w.msg}\n") }
+    for e in out.errors { html.push("!! ${e.line}: ${e.msg}\n") }
     html
 }
 
@@ -114,5 +117,90 @@ test "the kinds and the titles of asides, and the address of the files for tabs"
         opts.tabs.output = output.clone()
         opts.tabs.url = url.clone()
         assert extended_html("::::tabs", opts) == "<link rel=\"stylesheet\" href=\"${expected}tabs.css\">\n<script src=\"${expected}tabs.js\"></script>\n<div class=\"douze-tabs\">\n</div>\n"
+    }
+}
+
+test "formulas in text and in blocks" {
+    let opts = MarkdownOptions.default()
+    let table = r##"
+-- In a line of text. The link to the style sheet is only before the first formula.
+3$\times$ CO$_2$ => <p>3@<math><mo>×</mo></math> CO<math><msub><mrow></mrow><mn>2</mn></msub></math></p>¶
+a $x$ *b* ($y$)c => <p>a @<math><mi>𝑥</mi></math> <em>b</em> (<math><mi>𝑦</mi></math>)c</p>¶
+$$x$$ is here, *and* $$y¶+z $$. => <p>@<math display="block"><mi>𝑥</mi></math> is here, <em>and</em> <math display="block"><mrow><mi>𝑦</mi><mo>+</mo><mi>𝑧</mi></mrow></math>.</p>¶
+-- Markdown does not change the text of a formula. A `\$`, a `$` in code, and a different number of `$` do not end a formula.
+$\text{*a* <b> &lt; `c}$`$ *$x$* => <p>@<math><mrow><mtext>*a* &lt;b&gt; &amp;lt; `c</mtext><mi>$</mi><mi>`</mi></mrow></math> <em><math><mi>𝑥</mi></math></em></p>¶
+é$x\$`$`$$y$é $$x\$`$$`$y$$ => <p>é@<math><mrow><mi>𝑥</mi><mi>$</mi><mi>`</mi><mi>$</mi><mi>`</mi><mi>$</mi><mi>$</mi><mi>𝑦</mi></mrow></math>é <math display="block"><mrow><mi>𝑥</mi><mi>$</mi><mi>`</mi><mi>$</mi><mi>$</mi><mi>`</mi><mi>$</mi><mi>𝑦</mi></mrow></math></p>¶
+-- Prices, code, and addresses are not formulas
+From $5-$10, $5/$10, ($5) or US$5 and US$10. => <p>From $5-$10, $5/$10, ($5) or US$5 and US$10.</p>¶
+$20,000 and $30,000, or 5 $ or 10$ => <p>$20,000 and $30,000, or 5 $ or 10$</p>¶
+$ x $ \$x\$ $x$1 $x => <p>$ x $ $x$ $x$1 $x</p>¶
+$5, `$x$`, and `$y` => <p>$5, <code>$x$</code>, and <code>$y</code></p>¶
+a $$$x$$$ $$$$ $$x => <p>a $$$x$$$ $$$$ $$x</p>¶
+$$$x$$$¶$$$$ => <p>$$$x$$$¶$$$$</p>¶
+[a](/b?c=$1$) https://a.io/$x$ <b title="$x$"> ␞$x$␞ => <p><a href="/b?c=$1$">a</a> <a href="https://a.io/$x$">https://a.io/$x$</a> <b title="$x$"> $x$</p>¶
+-- In a heading, a link, and the description of an image
+# $x$ [$y$](/a) => <h1>@<math><mi>𝑥</mi></math> <a href="/a"><math><mi>𝑦</mi></math></a></h1>¶
+![a $x<y$](/b) $x$ => <p><img src="/b" alt="a x&lt;y" /> @<math><mi>𝑥</mi></math></p>¶
+-- In a table. A `|` in a formula does not end the cell, and `\|` stays a command.
+| $\|x|$ | `$\|` \| `$` |¶|-|-|¶| $a | $b$ | => <table>¶<thead>¶<tr>¶<th>@<math><mrow><mi>∥</mi><mi>𝑥</mi><mi>|</mi></mrow></math></th>¶<th><code>$|</code> | <code>$</code></th>¶</tr>¶</thead>¶<tbody>¶<tr>¶<td>$a</td>¶<td><math><mi>𝑏</mi></math></td>¶</tr>¶</tbody>¶</table>¶
+-- As a block. It can interrupt a paragraph, and it can have empty lines.
+a¶   $$¶x¶  $$ ¶b => <p>a</p>¶@<div class="math"><math display="block"><mi>𝑥</mi></math></div>¶<p>b</p>¶
+- a¶  $$¶  x¶¶  # +¶  y$$¶- $$x$$¶  b => <ul>¶<li>a¶@<div class="math"><math display="block"><mrow><mi>𝑥</mi><mi>#</mi><mo>+</mo><mi>𝑦</mi></mrow></math></div>¶</li>¶<li>¶<div class="math"><math display="block"><mi>𝑥</mi></math></div>¶b</li>¶</ul>¶
+> $$x$$ ¶b¶> $$¶>→y¶> $$ => <blockquote>¶@<div class="math"><math display="block"><mi>𝑥</mi></math></div>¶</blockquote>¶<p>b</p>¶<blockquote>¶<div class="math"><math display="block"><mi>𝑦</mi></math></div>¶</blockquote>¶
+| a |¶|-|¶$$x$$¶$$¶$$ => <table>¶<thead>¶<tr>¶<th>a</th>¶</tr>¶</thead>¶</table>¶@<div class="math"><math display="block"><mi>𝑥</mi></math></div>¶<div class="math"><math display="block"><mrow></mrow></math></div>¶
+    $$x$$¶¶~~~¶$$¶~~~ => <pre><code>$$x$$¶</code></pre>¶<pre><code>$$¶</code></pre>¶
+-- Errors, with their lines
+[a]: /b¶c¶$\a$ $$¶x¶+\b$$¶¶¶d¶$\c$ => <p>c¶ </p>¶<p>d¶</p>¶!! 3: formula: unknown command '\a'¶!! 5: formula: unknown command '\b'¶!! 9: formula: unknown command '\c'¶
+# a¶:::tip $\a$¶> [!TIP]¶> $x$¶> $\b$ => <h1>a</h1>¶<aside aria-label="\a" class="aside aside--tip"><p class="aside__title" aria-hidden="true">Tip</p>¶<div class="aside__content">¶<aside aria-label="Tip" class="aside aside--tip"><p class="aside__title" aria-hidden="true">Tip</p>¶<div class="aside__content">¶<p>@<math><mi>𝑥</mi></math>¶</p>¶</div>¶</aside>¶</div>¶</aside>¶!! 2: formula: unknown command '\a'¶!! 5: formula: unknown command '\b'¶
+¶| $\a$ |¶|-|¶| b |¶| $\c$ | => <table>¶<thead>¶<tr>¶<th></th>¶</tr>¶</thead>¶<tbody>¶<tr>¶<td>b</td>¶</tr>¶<tr>¶<td></td>¶</tr>¶</tbody>¶</table>¶!! 2: formula: unknown command '\a'¶!! 5: formula: unknown command '\c'¶
+$$\a$$¶$$ x¶\b$$¶~~~math¶¶x^¶¶~~~ => @<div class="math"></div>¶<div class="math"></div>¶<div class="math"></div>¶!! 1: formula: unknown command '\a'¶!! 3: formula: unknown command '\b'¶!! 6: formula: an argument is missing after 'x^'¶
+> $$¶b¶¶:::tip¶$$ a¶:::¶c => <blockquote>¶</blockquote>¶<p>b</p>¶<aside aria-label="Tip" class="aside aside--tip"><p class="aside__title" aria-hidden="true">Tip</p>¶<div class="aside__content">¶</div>¶</aside>¶<p>c</p>¶!! 1: formula: the block is not closed by a line that ends with $$¶!! 5: formula: the block is not closed by a line that ends with $$¶
+"##
+    for (source, html) in md_rows(table) { std.r#test.assert_eq_str(source, extended_html(source, opts), html) }
+    for block in ["$$$$x$$$$", "$$$$ x $$$$", "$$$$x\n$$$$", "$$$$\nx$$$$", "$$$$\nx\n$$$$", "```math\nx\n```", "~~~Math a\n x\n~~~"] {
+        std.r#test.assert_eq_str(block, extended_html("$block\na", opts), "@<div class=\"math\"><math display=\"block\"><mi>𝑥</mi></math></div>\n<p>a</p>\n")
+    }
+    // Without the extension
+    assert render_markdown_basic("$$x$$ $$$$y$$$$\n\n$$$$\nz\n$$$$\n\n~~~math\nx\n~~~") == "<p>$$x$$ $$$$y$$$$</p>\n<p>$$$$\nz\n$$$$</p>\n<pre><code class=\"language-math\">x\n</code></pre>\n"
+}
+
+test "the address of the style sheet for formulas" {
+    let opts = MarkdownOptions.default()
+    for (output, folder) in [("", "/assets/math/"), ("/", "/"), ("a/b&c", "/a/b&amp;c/")] {
+        opts.math.output = output.clone()
+        let html = render_markdown("$$x$$", MdExtensions { containers: false, math: true }, opts).html
+        assert html.starts_with("<p><link rel=\"stylesheet\" href=\"${folder}math.0257f140.css\"><math>")
+    }
+}
+
+test "the messages for errors in formulas" {
+    let opts = MarkdownOptions.default()
+    for (latex, message) in [
+        (r#"x \foo2"#, r#"unknown command '\foo'"#),
+        (r#"\é x"#, r#"unknown command '\é'"#),
+        (r#"\begin{foo}x\end{foo}"#, r#"unknown environment '\begin{foo}'"#),
+        (r#"\begin{matrix}x"#, r#"'\begin{matrix}' has no '\end' with the same name"#),
+        (r#"\begin{matrix}x\end{array}"#, r#"'\begin{matrix}' has no '\end' with the same name"#),
+        (r#"x \end{matrix}"#, r#"'\end{matrix}' has no '\begin' with the same name"#),
+        (r#"{x"#, r#"'{' is not closed"#),
+        (r#"\sqrt[3"#, r#"'[' is not closed"#),
+        (r#"x}"#, r#"unexpected '}'"#),
+        (r#"\left( x"#, r#"'\left' has no '\right'"#),
+        (r#"x \right)"#, r#"'\right' has no '\left'"#),
+        (r#"\left"#, r#"the formula ends too early"#),
+        (r#"\left x \right)"#, r#"'x' is not a delimiter"#),
+        (r#"x & y"#, r#"'&' must be in an environment such as '\begin{aligned}'"#),
+        (r#"x \\ y"#, r#"'\\' must be in an environment such as '\begin{aligned}'"#),
+        (r#"x^y^z"#, r#"a symbol has two '^'"#),
+        (r#"x + \frac{a + b} "#, r#"an argument is missing after '\frac{a + b}'"#),
+        (r#"\text{a} x^"#, r#"an argument is missing after 'x^'"#),
+        (r#"\text{a} x_ "#, r#"an argument is missing after 'x_'"#),
+        (r#"\tag{1}\tag{2}"#, r#"a formula can have only one '\tag'"#),
+        (r#"\color{zz}{x + y + 1234567890 + 1234567890}"#, r#"cannot read '{zz}{x + y + 1234567890 + 1234...'"#),
+        ("\\begin{array}{q\n}x\\end{array}", "cannot read 'q...'"),
+        ("x".repeat(20_000), "the formula is too long"),
+        ("{".repeat(1_000), "too many groups are in one another"),
+    ] {
+        std.r#test.assert_eq_str(latex, extended_html("$$$$$latex$$$$", opts), "@<div class=\"math\"></div>\n!! 1: formula: $message\n")
     }
 }
