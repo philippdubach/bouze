@@ -21,6 +21,7 @@ liquid: false
 3. **Internal link verification** — for each link collected on each page:
    - Skips external and special schemes: `http://`, `https://`, `//`, `mailto:`, `tel:`, `javascript:`, `data:`.
    - Strips `?query` strings and splits `#fragment` anchors.
+   - Decodes the address, so `/two%20words/` leads to the page `/two words/`.
    - Resolves root-relative (`/guide/intro/`), relative (`../setup/`), and same-page (`#options`) links against the page's directory.
    - Verifies that the target exists (or matches a redirect) and, when a `#fragment` is present on a page with recorded anchors, verifies that the anchor exists on the target page.
 4. **Failure reporting** — if any links or anchors are broken, fails the build with exit code `1` and lists up to the first 10 broken links (plus the count of any additional errors). With `errors: warn`, prints all broken links as warnings, and the build continues.

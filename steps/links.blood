@@ -143,8 +143,13 @@ pub fn check_links_validate_groups(
         }
     }
 
+    // The paths of files have no percent codes, so decode the addresses in links and redirects
     for rf in ctx.redirect_froms {
-        known_paths.insert(normalize_url(rf))
+        known_paths.insert(url_percent_decode(normalize_url(rf)))
+    }
+    let redirect_prefixes: Vec<str> = []
+    for p in ctx.redirect_prefixes {
+        redirect_prefixes.push(url_percent_decode(p))
     }
 
     let errors: Vec<str> = []
@@ -156,7 +161,9 @@ pub fn check_links_validate_groups(
             for raw_url in f.links {
                 if is_external_or_special(raw_url) { continue }
                 if has_ignore && is_ignored_link(raw_url, ignore_pats, ignore_set) { continue }
-                let (path_part, frag) = split_url_fragment(raw_url)
+                let (address, frag) = split_url_fragment(raw_url)
+                let query: Option<u64> = try { address.find("?")? }
+                let path_part = url_percent_decode(address[0..query ?? address.len()].clone())
                 let target = if path_part.is_empty() {
                     normalize_url(f.path)
                 } else if path_part.starts_with("/") {
@@ -164,20 +171,16 @@ pub fn check_links_validate_groups(
                 } else {
                     normalize_url(vpath_join(page_dir, path_part))
                 }
-                // Strip query string if any
-                let qpos: Option<u64> = try { target.find("?")? }
-                if qpos is .Some(qp) {
-                    target = target[0..qp].clone()
-                }
                 if has_ignore && is_ignored_link(target, ignore_pats, ignore_set) { continue }
-                let exists = known_paths.contains(target) || matches_redirect_prefix(target, ctx.redirect_prefixes)
+                let exists = known_paths.contains(target) || matches_redirect_prefix(target, redirect_prefixes)
                 if !exists {
                     errors.push("${f.path}: broken link '$raw_url' (resolved to '$target')")
                 } else if !frag.is_empty() {
                     // Check anchor using borrowed `get_view` (zero Set<str> cloning!);
                     // if target is an HTML page with 0 anchors, the fragment is still broken!
                     if anchors_by_path.get_view(target) is .Some(aset) {
-                        if !aset.contains(frag) {
+                        // As in a browser, an `id` can have the text of the fragment before or after decoding
+                        if !aset.contains(frag) && !aset.contains(url_percent_decode(frag)) {
                             errors.push("${f.path}: broken anchor '#$frag' on '$target'")
                         }
                     } else if known_html_paths.contains(target) {

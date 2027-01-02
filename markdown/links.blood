@@ -269,6 +269,36 @@ test "a broken link to a Markdown file gives one message" {
     assert render_bouze_markdown_with_sources(source, "/_content/a.md", Map.new(), MarkdownOptions.default()).warnings.is_empty()
 }
 
+test "check-links decodes the addresses of links and redirects" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-check-links")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/_content")?
+        for (file, text) in [
+            ("bouze.yml", "steps:\n  pages: { inputs: '_content/**', uses: frontmatter }\n  permalink: { needs: pages, uses: permalink, with: { root: _content } }\n  links: { needs: permalink, uses: links }\n  redirects: { needs: links, uses: redirects, with: { data: redirects.yml } }\n  check-links: { needs: [links, redirects], uses: check-links }\n  write: { needs: [links, redirects], uses: write }\n"),
+            ("redirects.yml", "- { from: /old two/, to: /two%20words/ }\n- { from: /old%20three/, to: /two%20words/ }\n- { from: '/äb/*', to: 'https://example.com/*' }\n"),
+            ("_content/two words.html", "<h2 id=\"über\">x</h2>"),
+        ] {
+            std.sys.write_text("$root/$file", text)?
+        }
+        for (links, error) in [
+            ("/two%20words/|/two words/|../two%20words/|/two%20words/?a=%23#%C3%BCber|/two%20words/#über|/old%20two/|/old%20three/|/%C3%A4b/c", ""),
+            (
+                "/two%20word/|/two%2520words/|/two%20words/%3F/|/two%20words/#%C3%BC",
+                "check-links: 4 broken link(s):\n/a/index.html: broken link '/two%20word/' (resolved to '/two word/')\n/a/index.html: broken link '/two%2520words/' (resolved to '/two%20words/')\n/a/index.html: broken link '/two%20words/%3F/' (resolved to '/two words/?/')\n/a/index.html: broken anchor '#%C3%BC' on '/two words/'",
+            ),
+        ] {
+            std.sys.write_text("$root/_content/a.html", "<a href=\"${links.replace("|", "\">x</a> <a href=\"")}\">x</a>")?
+            let opts = BuildOptions.default()
+            opts.source_dir = root.clone()
+            opts.quiet = true
+            let message = if try { run_build(opts)? } is .Err(e) { e.msg.clone() } else { "" }
+            assert message == error
+        }
+    }
+}
+
 test "links in tags and in included files are correct" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("bouze-links")?
