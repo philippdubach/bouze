@@ -1,0 +1,295 @@
+namespace bouze
+
+test "the HTML of a tag or a shortcode stays as it is" {
+    let table = r##"
+-- As a block, also between two lines of a paragraph
+␞<b>␝␝*a*</b>␞ => <b>¶¶*a*</b>¶
+a¶  ␞<b>*b*</b>␞  ¶c => <p>a</p>¶<b>*b*</b>¶<p>c</p>¶
+- ␞<b>␝</b>␞¶  c¶- d => <ul>¶<li>¶<b>¶</b>¶c</li>¶<li>d</li>¶</ul>¶
+> ␞# a␝␝# b␞¶c => <blockquote>¶# a¶¶# b¶</blockquote>¶<p>c</p>¶
+-- In a line of text, and in a table
+␞<b>␝*a*</b>␞ *b* [␞<i>]</i>␞](/c) => <p><b>¶*a*</b> <em>b</em> <a href="/c"><i>]</i></a></p>¶
+| ␞<b>|\|</b>␞ |¶|---| => <table>¶<thead>¶<tr>¶<th><b>|\|</b></th>¶</tr>¶</thead>¶</table>¶
+-- In code, and without an end
+`␞<b>␝</b>␞`¶¶    ␞<b>␝</b>␞ => <p><code>&lt;b&gt;¶&lt;/b&gt;</code></p>¶<pre><code>&lt;b&gt;¶&lt;/b&gt;¶</code></pre>¶
+␞*a*¶␞<b>␞ b => <p><em>a</em>¶<b> b</p>¶
+"##
+    for (source, html) in md_rows(table) { std.r#test.assert_eq_str(source, render_markdown_basic(source), html) }
+}
+
+test "a code fence with a diagram or a chart is a figure" {
+    for (lang, class, pre, code) in [
+        ("mermaid", "diagram", "mermaid", "flowchart LR\n  A --> B"),
+        ("DOT", "diagram", "graphviz", "digraph { A -> B }"),
+        ("graphviz", "diagram", "graphviz", "digraph { A -> B }"),
+        ("chart", "chart", "chart", "type: bar\nlabels: [A, B]\nseries:\n  - name: n\n    values: [1, 2]"),
+    ] {
+        let source = "> ~~~$lang title=\"*a* &amp; b\"\n> ${code.replace("\n", "\n> ")}\n> ~~~"
+        let opts = MarkdownOptions.default()
+        let text = html_encode(code)
+        std.r#test.assert_eq_str(lang, render_markdown(source, .none(), opts).html, "<blockquote>\n<pre><code class=\"language-$lang\" data-meta=\"title=&quot;*a* &amp; b&quot;\">$text\n</code></pre>\n</blockquote>\n")
+        opts.mermaid = true
+        opts.graphviz = true
+        opts.charts = true
+        let html = render_markdown(source, .none(), opts).html
+        assert html.starts_with("<blockquote>\n<figure class=\"$class\"><div tabindex=\"0\" style=\"overflow-x:auto\"><svg")
+        assert html.ends_with("</div><figcaption>*a* &amp; b</figcaption><pre class=\"$pre\" hidden>$text\n</pre></figure>\n</blockquote>\n")
+    }
+}
+
+test "the class of code has the prefix from the options" {
+    let opts = MarkdownOptions.default()
+    opts.code_class_prefix = "\"x\" "
+    assert render_markdown("~~~a\n~~~", .none(), opts).html == "<pre><code class=\"&quot;x&quot; a\"></code></pre>\n"
+}
+
+/// The HTML of a text with all extensions. A warning is a line such as `! 1: text` after the HTML, and an error is a line such
+/// as `!! 1: text`. The link to the style sheet for formulas is `@`.
+fn extended_html(source: str, opts: MarkdownOptions) -> str {
+    let out = render_markdown(source, MdExtensions { containers: true, math: true, footnotes: true }, opts)
+    let html = out.html.replace("<link rel=\"stylesheet\" href=\"/assets/math/math.0257f140.css\">", "@")
+    assert out.has_math == html.contains("@")
+    for w in out.warnings { html.push("! ${w.line}: ${w.msg}\n") }
+    for e in out.errors { html.push("!! ${e.line}: ${e.msg}\n") }
+    html
+}
+
+test "asides, tabs, and alerts" {
+    // Short names for the element and the class of an aside
+    let opts = MarkdownOptions.default()
+    opts.aside.tag = "i"
+    opts.aside.css_class = "c"
+    let table = r##"
+-- The title is Markdown. The label of the element is its text.
+:::note[Use `a` & *b*]¶*c*¶::: => <i aria-label="Use a &amp; b" class="c c--note"><p class="c__title" aria-hidden="true">Use <code>a</code> &amp; <em>b</em></p>¶<div class="c__content">¶<p><em>c</em></p>¶</div>¶</i>¶
+:::TIP See [a](/b) {#x y} ¶c => <i id="x" aria-label="See a" class="c c--tip"><p class="c__title">See <a href="/b">a</a></p>¶<div class="c__content">¶<p>c</p>¶</div>¶</i>¶
+::: note →[a]¶:::¶b => <i aria-label="[a]" class="c c--note"><p class="c__title" aria-hidden="true">[a]</p>¶<div class="c__content">¶</div>¶</i>¶<p>b</p>¶
+:::danger[a] b] c {#} => <i aria-label="a] b" class="c c--danger"><p class="c__title" aria-hidden="true">a] b</p>¶<div class="c__content">¶</div>¶</i>¶
+:::caution[ a => <i aria-label="a" class="c c--caution"><p class="c__title" aria-hidden="true">a</p>¶<div class="c__content">¶</div>¶</i>¶
+:::note {a} => <i aria-label="{a}" class="c c--note"><p class="c__title" aria-hidden="true">{a}</p>¶<div class="c__content">¶</div>¶</i>¶
+:::note[]{#a"b} => <i id="a&quot;b" aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶</div>¶</i>¶
+:::tip ![&amp; *a*](/b) <b>c</b>&copy; => <i aria-label="&amp; a c©" class="c c--tip"><p class="c__title" aria-hidden="true"><img src="/b" alt="&amp; a" /> <b>c</b>©</p>¶<div class="c__content">¶</div>¶</i>¶
+:::tip[![](/a)] => <i aria-label="Tip" class="c c--tip"><p class="c__title" aria-hidden="true"><img src="/a" alt="" /></p>¶<div class="c__content">¶</div>¶</i>¶
+-- An aside can interrupt a paragraph. It ends at a line with the same number of `:`, or with more.
+a¶   :::tip¶b¶    :::¶::¶   ::::→¶c => <p>a</p>¶<i aria-label="Tip" class="c c--tip"><p class="c__title" aria-hidden="true">Tip</p>¶<div class="c__content">¶<p>b¶:::¶::</p>¶</div>¶</i>¶<p>c</p>¶
+::::tip¶:::note¶a¶:::¶b¶::::¶c => <i aria-label="Tip" class="c c--tip"><p class="c__title" aria-hidden="true">Tip</p>¶<div class="c__content">¶<i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶<p>a</p>¶</div>¶</i>¶<p>b</p>¶</div>¶</i>¶<p>c</p>¶
+:::tip¶- ~~~¶  a¶:::¶b => <i aria-label="Tip" class="c c--tip"><p class="c__title" aria-hidden="true">Tip</p>¶<div class="c__content">¶<ul>¶<li>¶<pre><code>a¶</code></pre>¶</li>¶</ul>¶</div>¶</i>¶<p>b</p>¶
+-- In a list and in a quote. The empty lines in the aside do not change the list.
+- a¶  :::tip¶¶  b¶¶  :::¶- c => <ul>¶<li>a¶<i aria-label="Tip" class="c c--tip"><p class="c__title" aria-hidden="true">Tip</p>¶<div class="c__content">¶<p>b</p>¶</div>¶</i>¶</li>¶<li>c</li>¶</ul>¶
+> :::tip¶> a¶b¶> :::¶> c¶¶d => <blockquote>¶<i aria-label="Tip" class="c c--tip"><p class="c__title" aria-hidden="true">Tip</p>¶<div class="c__content">¶<p>a¶b</p>¶</div>¶</i>¶<p>c</p>¶</blockquote>¶<p>d</p>¶
+-- These lines are text
+::tip¶:::¶a¶::: [b] => <p>::tip¶:::¶a¶::: [b]</p>¶
+:::tab[a]¶b¶::: => <p>:::tab[a]¶b¶:::</p>¶
+    :::tip => <pre><code>:::tip¶</code></pre>¶
+-- Tabs. The files are in the first group only.
+::::tabs[A & "b"]¶:::tab[`x`] {#y}¶*a*¶:::¶:::TAB z & <b>¶b¶:::¶:::: => <link rel="stylesheet" href="/assets/tabs/tabs.css">¶<script src="/assets/tabs/tabs.js"></script>¶<div class="douze-tabs" data-group="A &amp; &quot;b&quot;">¶<div id="y" class="douze-tabs__panel">¶<div class="douze-tabs__label">`x`</div>¶<p><em>a</em></p>¶</div>¶<div class="douze-tabs__panel">¶<div class="douze-tabs__label">z &amp; &lt;b&gt;</div>¶<p>b</p>¶</div>¶</div>¶
+- ::::Tabs¶  a¶  :::tab[b]¶  :::tab[c]¶¶::::tabs => <ul>¶<li>¶<link rel="stylesheet" href="/assets/tabs/tabs.css">¶<script src="/assets/tabs/tabs.js"></script>¶<div class="douze-tabs">¶<p>a</p>¶<div class="douze-tabs__panel">¶<div class="douze-tabs__label">b</div>¶<p>:::tab[c]</p>¶</div>¶</div>¶</li>¶</ul>¶<div class="douze-tabs">¶</div>¶
+-- Alerts. `important` is a note, and `warning` is a caution.
+> [!NOTE]¶> a => <i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶<p>a</p>¶</div>¶</i>¶
+> [!Warning]→A *b* ¶>¶> - c => <i aria-label="A b" class="c c--caution"><p class="c__title" aria-hidden="true">A <em>b</em></p>¶<div class="c__content">¶<ul>¶<li>c</li>¶</ul>¶</div>¶</i>¶
+1. > [!IMPORTANT]¶   > > [!TIP] => <ol>¶<li>¶<i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶<i aria-label="Tip" class="c c--tip"><p class="c__title" aria-hidden="true">Tip</p>¶<div class="c__content">¶</div>¶</i>¶</div>¶</i>¶</li>¶</ol>¶
+> [a]: /b¶> [!NOTE]¶> [c]: /d¶> [a] [c] => <i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶<p><a href="/b">a</a> <a href="/d">c</a></p>¶</div>¶</i>¶
+> a¶> [!NOTE]¶¶> [!NOTE]a¶¶> [!]¶> [!N¶¶[!NOTE] => <blockquote>¶<p>a¶[!NOTE]</p>¶</blockquote>¶<blockquote>¶<p>[!NOTE]a</p>¶</blockquote>¶<blockquote>¶<p>[!]¶[!N</p>¶</blockquote>¶<p>[!NOTE]</p>¶
+> ***¶> [!NOTE]¶¶> # [!NOTE]¶¶> [!NOTE]¶> ---¶¶- [!NOTE] => <blockquote>¶<hr />¶<p>[!NOTE]</p>¶</blockquote>¶<blockquote>¶<h1>[!NOTE]</h1>¶</blockquote>¶<blockquote>¶<h2>[!NOTE]</h2>¶</blockquote>¶<ul>¶<li>[!NOTE]</li>¶</ul>¶
+-- Unknown names
+a¶¶:::x¶b¶:::¶¶> [!Y-z_1] => <p>a</p>¶<i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶<p>b</p>¶</div>¶</i>¶<i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶</div>¶</i>¶! 3: unknown aside kind 'x'; rendered as 'note'¶! 7: unknown aside kind 'y-z_1'; rendered as 'note'¶
+> [a]: /b¶> [!X]¶¶:::y][a => <i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶</div>¶</i>¶<i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶</div>¶</i>¶! 2: unknown aside kind 'x'; rendered as 'note'¶! 4: unknown aside kind 'y]'; rendered as 'note'¶
+"##
+    for (source, html) in md_rows(table) { std.r#test.assert_eq_str(source, extended_html(source, opts), html) }
+    // Too many asides in one another
+    assert extended_html(":::tip\n".repeat(200), opts).split("<i ").len() == 129
+    assert render_markdown_basic(":::note\na\n\n> [!NOTE]") == "<p>:::note\na</p>\n<blockquote>\n<p>[!NOTE]</p>\n</blockquote>\n"
+}
+
+test "the kinds and the titles of asides, and the address of the files for tabs" {
+    let opts = MarkdownOptions.default()
+    opts.aside.kinds = ["x", "warning", "été"]
+    opts.aside.titles.obj_set("warning", .Str("W & \"y\""))
+    opts.aside.titles.obj_set("x", .Str(""))
+    assert extended_html("> [!WARNING]", opts) == "<aside aria-label=\"W &amp; &quot;y&quot;\" class=\"aside aside--warning\"><p class=\"aside__title\" aria-hidden=\"true\">W &amp; &quot;y&quot;</p>\n<div class=\"aside__content\">\n</div>\n</aside>\n"
+    assert extended_html(":::été", opts).contains("aria-label=\"Été\" class=\"aside aside--été\"")
+    assert extended_html(":::tip", opts).starts_with("<aside aria-label=\"X\" class=\"aside aside--x\">")
+    assert extended_html(":::tip", opts).ends_with("! 1: unknown aside kind 'tip'; rendered as 'x'\n")
+    assert extended_html("> [!IMPORTANT]", opts).ends_with("! 1: unknown aside kind 'note'; rendered as 'x'\n")
+    opts.aside.kinds.push("important")
+    assert extended_html("> [!IMPORTANT]", opts).contains("class=\"aside aside--important\"")
+    for (output, url, expected) in [("a/b", "", "/a/b/"), ("a", "/c&d", "/c&amp;d/")] {
+        opts.tabs.output = output.clone()
+        opts.tabs.url = url.clone()
+        assert extended_html("::::tabs", opts) == "<link rel=\"stylesheet\" href=\"${expected}tabs.css\">\n<script src=\"${expected}tabs.js\"></script>\n<div class=\"douze-tabs\">\n</div>\n"
+    }
+}
+
+test "formulas in text and in blocks" {
+    let opts = MarkdownOptions.default()
+    let table = r##"
+-- In a line of text. The link to the style sheet is only before the first formula.
+3$\times$ CO$_2$ => <p>3@<math><mo>×</mo></math> CO<math><msub><mrow></mrow><mn>2</mn></msub></math></p>¶
+a $x$ *b* ($y$)c => <p>a @<math><mi>𝑥</mi></math> <em>b</em> (<math><mi>𝑦</mi></math>)c</p>¶
+$$x$$ is here, *and* $$y¶+z $$. => <p>@<math display="block"><mi>𝑥</mi></math> is here, <em>and</em> <math display="block"><mrow><mi>𝑦</mi><mo>+</mo><mi>𝑧</mi></mrow></math>.</p>¶
+-- Markdown does not change the text of a formula. A `\$`, a `$` in code, and a different number of `$` do not end a formula.
+$\text{*a* <b> &lt; `c}$`$ *$x$* => <p>@<math><mrow><mtext>*a* &lt;b&gt; &amp;lt; `c</mtext><mi>$</mi><mi>`</mi></mrow></math> <em><math><mi>𝑥</mi></math></em></p>¶
+é$x\$`$`$$y$é $$x\$`$$`$y$$ => <p>é@<math><mrow><mi>𝑥</mi><mi>$</mi><mi>`</mi><mi>$</mi><mi>`</mi><mi>$</mi><mi>$</mi><mi>𝑦</mi></mrow></math>é <math display="block"><mrow><mi>𝑥</mi><mi>$</mi><mi>`</mi><mi>$</mi><mi>$</mi><mi>`</mi><mi>$</mi><mi>𝑦</mi></mrow></math></p>¶
+-- Prices, code, and addresses are not formulas
+From $5-$10, $5/$10, ($5) or US$5 and US$10. => <p>From $5-$10, $5/$10, ($5) or US$5 and US$10.</p>¶
+$20,000 and $30,000, or 5 $ or 10$ => <p>$20,000 and $30,000, or 5 $ or 10$</p>¶
+$ x $ \$x\$ $x$1 $x => <p>$ x $ $x$ $x$1 $x</p>¶
+$5, `$x$`, and `$y` => <p>$5, <code>$x$</code>, and <code>$y</code></p>¶
+a $$$x$$$ $$$$ $$x => <p>a $$$x$$$ $$$$ $$x</p>¶
+$$$x$$$¶$$$$ => <p>$$$x$$$¶$$$$</p>¶
+[a](/b?c=$1$) https://a.io/$x$ <b title="$x$"> ␞$x$␞ => <p><a href="/b?c=$1$">a</a> <a href="https://a.io/$x$">https://a.io/$x$</a> <b title="$x$"> $x$</p>¶
+-- In a heading, a link, and the description of an image
+# $x$ [$y$](/a) => <h1>@<math><mi>𝑥</mi></math> <a href="/a"><math><mi>𝑦</mi></math></a></h1>¶
+![a $x<y$](/b) $x$ => <p><img src="/b" alt="a x&lt;y" /> @<math><mi>𝑥</mi></math></p>¶
+-- In a table. A `|` in a formula does not end the cell, and `\|` stays a command.
+| $\|x|$ | `$\|` \| `$` |¶|-|-|¶| $a | $b$ | => <table>¶<thead>¶<tr>¶<th>@<math><mrow><mi>∥</mi><mi>𝑥</mi><mi>|</mi></mrow></math></th>¶<th><code>$|</code> | <code>$</code></th>¶</tr>¶</thead>¶<tbody>¶<tr>¶<td>$a</td>¶<td><math><mi>𝑏</mi></math></td>¶</tr>¶</tbody>¶</table>¶
+-- As a block. It can interrupt a paragraph, and it can have empty lines.
+a¶   $$¶x¶  $$ ¶b => <p>a</p>¶@<div class="math"><math display="block"><mi>𝑥</mi></math></div>¶<p>b</p>¶
+- a¶  $$¶  x¶¶  # +¶  y$$¶- $$x$$¶  b => <ul>¶<li>a¶@<div class="math"><math display="block"><mrow><mi>𝑥</mi><mi>#</mi><mo>+</mo><mi>𝑦</mi></mrow></math></div>¶</li>¶<li>¶<div class="math"><math display="block"><mi>𝑥</mi></math></div>¶b</li>¶</ul>¶
+> $$x$$ ¶b¶> $$¶>→y¶> $$ => <blockquote>¶@<div class="math"><math display="block"><mi>𝑥</mi></math></div>¶</blockquote>¶<p>b</p>¶<blockquote>¶<div class="math"><math display="block"><mi>𝑦</mi></math></div>¶</blockquote>¶
+| a |¶|-|¶$$x$$¶$$¶$$ => <table>¶<thead>¶<tr>¶<th>a</th>¶</tr>¶</thead>¶</table>¶@<div class="math"><math display="block"><mi>𝑥</mi></math></div>¶<div class="math"><math display="block"><mrow></mrow></math></div>¶
+    $$x$$¶¶~~~¶$$¶~~~ => <pre><code>$$x$$¶</code></pre>¶<pre><code>$$¶</code></pre>¶
+-- Errors, with their lines
+[a]: /b¶c¶$\a$ $$¶x¶+\b$$¶¶¶d¶$\c$ => <p>c¶ </p>¶<p>d¶</p>¶!! 3: formula: unknown command '\a'¶!! 5: formula: unknown command '\b'¶!! 9: formula: unknown command '\c'¶
+# a¶:::tip $\a$¶> [!TIP]¶> $x$¶> $\b$ => <h1>a</h1>¶<aside aria-label="\a" class="aside aside--tip"><p class="aside__title" aria-hidden="true">Tip</p>¶<div class="aside__content">¶<aside aria-label="Tip" class="aside aside--tip"><p class="aside__title" aria-hidden="true">Tip</p>¶<div class="aside__content">¶<p>@<math><mi>𝑥</mi></math>¶</p>¶</div>¶</aside>¶</div>¶</aside>¶!! 2: formula: unknown command '\a'¶!! 5: formula: unknown command '\b'¶
+¶| $\a$ |¶|-|¶| b |¶| $\c$ | => <table>¶<thead>¶<tr>¶<th></th>¶</tr>¶</thead>¶<tbody>¶<tr>¶<td>b</td>¶</tr>¶<tr>¶<td></td>¶</tr>¶</tbody>¶</table>¶!! 2: formula: unknown command '\a'¶!! 5: formula: unknown command '\c'¶
+$$\a$$¶$$ x¶\b$$¶~~~math¶¶x^¶¶~~~ => @<div class="math"></div>¶<div class="math"></div>¶<div class="math"></div>¶!! 1: formula: unknown command '\a'¶!! 3: formula: unknown command '\b'¶!! 6: formula: an argument is missing after 'x^'¶
+> $$¶b¶¶:::tip¶$$ a¶:::¶c => <blockquote>¶</blockquote>¶<p>b</p>¶<aside aria-label="Tip" class="aside aside--tip"><p class="aside__title" aria-hidden="true">Tip</p>¶<div class="aside__content">¶</div>¶</aside>¶<p>c</p>¶!! 1: formula: the block is not closed by a line that ends with $$¶!! 5: formula: the block is not closed by a line that ends with $$¶
+"##
+    for (source, html) in md_rows(table) { std.r#test.assert_eq_str(source, extended_html(source, opts), html) }
+    for block in ["$$$$x$$$$", "$$$$ x $$$$", "$$$$x\n$$$$", "$$$$\nx$$$$", "$$$$\nx\n$$$$", "```math\nx\n```", "~~~Math a\n x\n~~~"] {
+        std.r#test.assert_eq_str(block, extended_html("$block\na", opts), "@<div class=\"math\"><math display=\"block\"><mi>𝑥</mi></math></div>\n<p>a</p>\n")
+    }
+    // Without the extension
+    assert render_markdown_basic("$$x$$ $$$$y$$$$\n\n$$$$\nz\n$$$$\n\n~~~math\nx\n~~~") == "<p>$$x$$ $$$$y$$$$</p>\n<p>$$$$\nz\n$$$$</p>\n<pre><code class=\"language-math\">x\n</code></pre>\n"
+    // The option `math` is `false` by default
+    assert render_bouze_markdown("$$x$$", "/a.md", ScopeSet.empty(), opts).html == "<p>$$x$$</p>\n"
+}
+
+test "the address of the style sheet for formulas" {
+    let opts = MarkdownOptions.default()
+    for (output, folder) in [("", "/assets/math/"), ("/", "/"), ("a/b&c", "/a/b&amp;c/")] {
+        opts.math.output = output.clone()
+        let html = render_markdown("$$x$$", MdExtensions { math: true, ..MdExtensions.none() }, opts).html
+        assert html.starts_with("<p><link rel=\"stylesheet\" href=\"${folder}math.0257f140.css\"><math>")
+    }
+}
+
+test "the messages for errors in formulas" {
+    let opts = MarkdownOptions.default()
+    for (latex, message) in [
+        (r#"x \foo2"#, r#"unknown command '\foo'"#),
+        (r#"\é x"#, r#"unknown command '\é'"#),
+        (r#"\begin{foo}x\end{foo}"#, r#"unknown environment '\begin{foo}'"#),
+        (r#"\begin{matrix}x"#, r#"'\begin{matrix}' has no '\end' with the same name"#),
+        (r#"\begin{matrix}x\end{array}"#, r#"'\begin{matrix}' has no '\end' with the same name"#),
+        (r#"x \end{matrix}"#, r#"'\end{matrix}' has no '\begin' with the same name"#),
+        (r#"{x"#, r#"'{' is not closed"#),
+        (r#"\sqrt[3"#, r#"'[' is not closed"#),
+        (r#"x}"#, r#"unexpected '}'"#),
+        (r#"\left( x"#, r#"'\left' has no '\right'"#),
+        (r#"x \right)"#, r#"'\right' has no '\left'"#),
+        (r#"\left"#, r#"the formula ends too early"#),
+        (r#"\left x \right)"#, r#"'x' is not a delimiter"#),
+        (r#"x & y"#, r#"'&' must be in an environment such as '\begin{aligned}'"#),
+        (r#"x \\ y"#, r#"'\\' must be in an environment such as '\begin{aligned}'"#),
+        (r#"x^y^z"#, r#"a symbol has two '^'"#),
+        (r#"x + \frac{a + b} "#, r#"an argument is missing after '\frac{a + b}'"#),
+        (r#"\text{a} x^"#, r#"an argument is missing after 'x^'"#),
+        (r#"\text{a} x_ "#, r#"an argument is missing after 'x_'"#),
+        (r#"\tag{1}\tag{2}"#, r#"a formula can have only one '\tag'"#),
+        (r#"\color{zz}{x + y + 1234567890 + 1234567890}"#, r#"cannot read '{zz}{x + y + 1234567890 + 1234...'"#),
+        ("\\begin{array}{q\n}x\\end{array}", "cannot read 'q...'"),
+        ("x".repeat(20_000), "the formula is too long"),
+        ("{".repeat(1_000), "too many groups are in one another"),
+    ] {
+        std.r#test.assert_eq_str(latex, extended_html("$$$$$latex$$$$", opts), "@<div class=\"math\"></div>\n!! 1: formula: $message\n")
+    }
+}
+
+test "footnotes" {
+    let opts = MarkdownOptions.default()
+    let table = r##"
+-- The first reference gives the number. A note can have references, also to itself.
+a[^b], *c*[^a][^b]¶¶[^a]: A¶[^b]: B => <p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup>, <em>c</em><sup id="fnref:a"><a href="#fn:a" class="footnote-ref">2</a></sup><sup id="fnref1:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>B</p></li><li id="fn:a"><p>A</p></li></ol></div>¶
+a[^1]¶¶[^2]: b[^1][^2]¶[^1]: **c**[^2] $x$, `$x$` => <p>a<sup id="fnref:1"><a href="#fn:1" class="footnote-ref">1</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:1"><p><strong>c</strong><sup id="fnref:2"><a href="#fn:2" class="footnote-ref">2</a></sup> @<math><mi>𝑥</mi></math>, <code>$x$</code></p></li><li id="fn:2"><p>b<sup id="fnref1:1"><a href="#fn:1" class="footnote-ref">1</a></sup><sup id="fnref1:2"><a href="#fn:2" class="footnote-ref">2</a></sup></p></li></ol></div>¶
+-- A label is the same as the label of a link
+[^My A→note] [^MY→A NOTE][^a"&*b*]¶¶[^my a→note]: a¶[^A"&*b*]: c => <p><sup id="fnref:my-a-note"><a href="#fn:my-a-note" class="footnote-ref">1</a></sup> <sup id="fnref1:my-a-note"><a href="#fn:my-a-note" class="footnote-ref">1</a></sup><sup id="fnref:A&quot;&amp;*b*"><a href="#fn:A&quot;&amp;*b*" class="footnote-ref">2</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:my-a-note"><p>a</p></li><li id="fn:A&quot;&amp;*b*"><p>c</p></li></ol></div>¶
+-- An id cannot have spaces. Each footnote has its own id.
+[^a-b][^a-b-3][^a b][^a→b]¶¶[^a b]: c¶[^a-b]: d¶[^a-b-3]: e => <p><sup id="fnref:a-b"><a href="#fn:a-b" class="footnote-ref">1</a></sup><sup id="fnref:a-b-3"><a href="#fn:a-b-3" class="footnote-ref">2</a></sup><sup id="fnref:a-b-3-3"><a href="#fn:a-b-3-3" class="footnote-ref">3</a></sup><sup id="fnref1:a-b-3-3"><a href="#fn:a-b-3-3" class="footnote-ref">3</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:a-b"><p>d</p></li><li id="fn:a-b-3"><p>e</p></li><li id="fn:a-b-3-3"><p>c</p></li></ol></div>¶
+-- These texts are not references
+[^zz] [^a-z]+ [^ ] [^] \[^a] [\^a] `[^a]` <b title="[^a]"> ␞[^a]␞ [^zz](/c) [^a](/c)¶¶[^a]: b => <p>[^zz] [^a-z]+ [^ ] [^] [^a] [^a] <code>[^a]</code> <b title="[^a]"> [^a] <a href="/c">^zz</a> <sup id="fnref:a"><a href="#fn:a" class="footnote-ref">1</a></sup>(/c)</p>¶<div class="footnotes"><hr /><ol><li id="fn:a"><p>b</p></li></ol></div>¶
+-- These lines are not notes
+a[^b]¶¶    [^b]: c¶¶[^b] : d¶[^]: e¶\[^b]: f¶[^b]¶: g => <p>a[^b]</p>¶<pre><code>[^b]: c¶</code></pre>¶<p>[^b] : d¶[^]: e¶[^b]: f¶[^b]¶: g</p>¶
+-- The page does not show a note without a reference, or the second note with a label
+a¶¶[^b]: c[^d]¶[^d]: e => <p>a</p>¶
+a[^b]¶¶[^b]: c¶¶[^B]: d => <p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>c</p></li></ol></div>¶! 5: a footnote before this one has the label 'B', too; the page shows the first one¶
+-- The blocks of a note have four spaces or a tab before them, but a paragraph also goes on without spaces
+a[^b]¶¶[^b]:¶    c¶d ¶¶¶→e¶¶    - f¶¶      g¶    ~~~¶    [^b]: h¶¶    ~~~¶i => <p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<p>i</p>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>c¶d</p>¶<p>e</p>¶<ul>¶<li><p>f</p>¶<p>g</p>¶</li>¶</ul>¶<pre><code>[^b]: h¶¶</code></pre></li></ol></div>¶
+a[^b]¶¶[^b]: # c¶  d¶¶[^c]:     e¶   f => <p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<p>d</p>¶<div class="footnotes"><hr /><ol><li id="fn:b"><h1>c</h1></li></ol></div>¶
+-- A note can interrupt a paragraph. It can be in other blocks.
+a[^b]¶   [^b]: c¶d¶¶e => <p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<p>e</p>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>c¶d</p></li></ol></div>¶
+- a[^b]¶¶  [^b]: c¶- d¶¶> [^e]: f¶¶[^e]¶:::tip¶[^g]: h[^g]¶::: => <ul>¶<li><p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶</li>¶<li><p>d</p>¶</li>¶</ul>¶<blockquote>¶</blockquote>¶<p><sup id="fnref:e"><a href="#fn:e" class="footnote-ref">2</a></sup></p>¶<aside aria-label="Tip" class="aside aside--tip"><p class="aside__title" aria-hidden="true">Tip</p>¶<div class="aside__content">¶</div>¶</aside>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>c</p></li><li id="fn:e"><p>f</p></li></ol></div>¶
+-- Code can have more than one line. Its text does not change, and a reference in code has no number.
+`a $x$¶b [^c]` d[^c]¶¶[^c]: e => <p><code>a $x$ b [^c]</code> d<sup id="fnref:c"><a href="#fn:c" class="footnote-ref">1</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:c"><p>e</p></li></ol></div>¶
+- ``a ` $x$¶  b¶  c [^c]`` d[^c]¶¶[^c]: e => <ul>¶<li><code>a ` $x$ b c [^c]</code> d<sup id="fnref:c"><a href="#fn:c" class="footnote-ref">1</a></sup></li>¶</ul>¶<div class="footnotes"><hr /><ol><li id="fn:c"><p>e</p></li></ol></div>¶
+> `a¶> b $x` y$[^c]¶¶[^c]: d => <blockquote>¶<p><code>a b $x</code> y$<sup id="fnref:c"><a href="#fn:c" class="footnote-ref">1</a></sup></p>¶</blockquote>¶<div class="footnotes"><hr /><ol><li id="fn:c"><p>d</p></li></ol></div>¶
+    $x$¶    [^c]¶¶[^c]: d => <pre><code>$x$¶[^c]¶</code></pre>¶
+a ` $x$¶b[^c]¶¶c ` d¶¶[^c]: e => <p>a ` @<math><mi>𝑥</mi></math>¶b<sup id="fnref:c"><a href="#fn:c" class="footnote-ref">1</a></sup></p>¶<p>c ` d</p>¶<div class="footnotes"><hr /><ol><li id="fn:c"><p>e</p></li></ol></div>¶
+-- In a heading, a table, a link, the description of an image, and the title of an aside
+# a[^b]¶|[^b]|¶|-|¶¶[^b]: c => <h1>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></h1>¶<table>¶<thead>¶<tr>¶<th><sup id="fnref1:b"><a href="#fn:b" class="footnote-ref">1</a></sup></th>¶</tr>¶</thead>¶</table>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>c</p></li></ol></div>¶
+[a[^b]](/c) ![a [^b]](/c)![^b]¶¶[^b]: d => <p><a href="/c">a<sup id="fnref:b">1</sup></a> <img src="/c" alt="a " />!<sup id="fnref1:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>d</p></li></ol></div>¶
+:::tip[a[^b]]¶:::¶¶[^b]: c => <aside aria-label="a" class="aside aside--tip"><p class="aside__title">a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<div class="aside__content">¶</div>¶</aside>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>c</p></li></ol></div>¶
+-- The messages have the line in the page
+a[^b]¶¶[^b]: c¶¶    $\foo$ => <p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>¶<div class="footnotes"><hr /><ol><li id="fn:b"><p>c</p>¶<p></p></li></ol></div>¶!! 5: formula: unknown command '\foo'¶
+"##
+    for (source, html) in md_rows(table) { std.r#test.assert_eq_str(source, extended_html(source, opts), html) }
+    assert render_markdown_basic("[^a]\n\n[^a]: /b") == "<p><a href=\"/b\">^a</a></p>\n"
+    assert strip_footnote_refs("<sup>a</sup><sup id=\"fnref:b\">1</sup> c") == "<sup>a</sup> c"
+}
+
+test "the extensions in tags and in the body of a shortcode" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-extensions")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        for dir in ["_content", "_includes/shortcodes"] { std.sys.Fs.make_dir_all("$root/$dir")? }
+        for (file, text) in [
+            ("bouze.yml", "markdown: { math: true }\n"),
+            ("_includes/shortcodes/box.html", "---\nblock: true\n---\n<div>{{ body }}</div>"),
+            ("_content/a.md", r##"a[^b] $x$
+
+{% box %}c[^b] $x$ [^d]
+
+[^d]: e{% endbox %}
+
+{% markdown %}
+f[^b]
+
+[^b]: g[^h]
+[^b]: i
+{% endmarkdown %}
+
+[^b]: j
+"##),
+        ] {
+            std.sys.write_text("$root/$file", text)?
+        }
+        let opts = BuildOptions.default()
+        opts.source_dir = root.clone()
+        let messages = provide { std.sys.Stdio.Capture } {
+            let _ = run_build(opts)?
+            std.sys.Stdio.Capture.stderr_text()?
+        }
+        let html = std.sys.Fs.read_text("$root/_site/a/index.html")?
+        std.r#test.assert_eq_str("page", html.replace("<link rel=\"stylesheet\" href=\"/assets/math/math.0257f140.css\">", "@"), r##"<p>a<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup> @<math><mi>𝑥</mi></math></p>
+<div><p>c[^b] @<math><mi>𝑥</mi></math> <sup id="fnref:d"><a href="#fn:d" class="footnote-ref">1</a></sup></p>
+<div class="footnotes"><hr /><ol><li id="fn:d"><p>e</p></li></ol></div>
+</div>
+<p>f<sup id="fnref:b"><a href="#fn:b" class="footnote-ref">1</a></sup></p>
+<div class="footnotes"><hr /><ol><li id="fn:b"><p>g[^h]</p></li></ol></div>
+<div class="footnotes"><hr /><ol><li id="fn:b"><p>j</p></li></ol></div>
+"##)
+        assert messages.contains("warn: /_content/a.md(7,1): a footnote before this one has the label 'b', too; the page shows the first one\n")
+    }
+}

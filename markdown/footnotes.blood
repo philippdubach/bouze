@@ -1,0 +1,84 @@
+namespace bouze
+
+/// Start a footnote such as `[^label]: text`. The text of the footnote has the next lines with four spaces before them.
+pub fn MdParser.start_footnote(mut p: MdParser, line: [u8], kept: u64) -> bool {
+    let .Some(end) = md_footnote_label_end(line, p.next) else { return false }
+    if end + 1 >= line.len || line[end + 1] != ':' { return false }
+    let label = md_trim(line, MdSpan { start: p.next + 2, end }).of(line)
+    let id = p.add_block(kept, .Rule, .Footnote)
+    p.doc.blocks[id].kind = .Footnote { label: p.push_text(label), number: 0, refs: 0 }
+    p.doc.blocks[id].text = p.end_span()
+    let key = md_label_key(label)
+    if !p.doc.footnotes.contains(key) { p.doc.footnotes.insert(key, id) }
+    p.skip_mark(line, end + 2 - p.next)
+    p.skip(line, p.indent)
+    true
+}
+
+/// The position of the `]` of the text `[^label]` at `at`. A label can have spaces, but no brackets.
+priv fn md_footnote_label_end(text: [u8], at: u64) -> Option<u64> {
+    if at + 1 < text.len && text[at + 1] == '^' { md_label_end(text, at + 2) } else { .None }
+}
+
+/// The footnote of the reference `[^label]` at `at`, and the position after the reference. There is no result if no footnote has
+/// the label.
+pub fn md_footnote_ref(text: [u8], at: u64, footnotes: Map<str, u64>) -> Option<(u64, u64)> {
+    if footnotes.is_empty() { return .None }
+    let .Some(end) = md_footnote_label_end(text, at) else { return .None }
+    let .Some(id) = footnotes.lookup(md_label_key(text[at + 2..end])) else { return .None }
+    .Some((id, end + 1))
+}
+
+/// Write a reference to the footnote `id`. The first reference gives the footnote its number.
+pub fn MdWriter.write_footnote_ref(mut w: MdWriter, id: u64) {
+    let .Footnote { label, number, refs } = w.doc.blocks[id].kind else { return }
+    if number == 0 {
+        number = w.footnotes.len() + 1
+        // An id cannot have spaces. The labels `a b` and `a-b` must have different names.
+        let name = html_encode_attr(std.text.from_utf8_lossy(label.of(w.doc.text.view_of())).replace(" ", "-").replace("\t", "-"))
+        while w.footnotes.contains(name) { name = "$name-$number" }
+        let _ = w.footnotes.put(name, id)
+    }
+    w.doc.blocks[id].kind = .Footnote { label, number, refs: refs + 1 }
+    let name: view str = w.footnotes.keys_view()[number - 1]
+    w.out.push_bytes(b"<sup id=\"fnref")
+    if refs > 0 { w.out.push_u64(refs) }
+    w.out.push_str(":$name\">")
+    // A link cannot be in a different link
+    w.out.push_str(if w.in_link { "$number" } else { "<a href=\"#fn:$name\" class=\"footnote-ref\">$number</a>" })
+    w.out.push_bytes(b"</sup>")
+}
+
+/// Write the list of the footnotes that have a reference.
+pub fn MdWriter.write_footnotes(mut w: MdWriter, opts: MarkdownOptions) {
+    if w.footnotes.is_empty() { return }
+    w.out.push_bytes(b"<div class=\"footnotes\"><hr /><ol>")
+    // A footnote can have references to other footnotes, so the list can become longer
+    let i: u64 = 0
+    while i < w.footnotes.len() {
+        w.out.push_str("<li id=\"fn:${w.footnotes.keys_view()[i]}\">")
+        let start = w.out.len()
+        w.write_blocks(w.footnotes.values_view()[i], opts)
+        let html = w.cut(start)
+        w.out.push_str(html.trim())
+        w.out.push_bytes(b"</li>")
+        i = i + 1
+    }
+    w.out.push_bytes(b"</ol></div>\n")
+}
+
+/// Remove the numbers of footnotes from HTML, for the text of a heading.
+pub fn strip_footnote_refs(html: str) -> str {
+    let text: [u8] = html
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    loop {
+        let start = std.bytes.find(text, at, text.len, b"<sup id=\"fnref")
+        let end = std.bytes.find(text, start, text.len, b"</sup>")
+        if end == text.len { break }
+        out.push_bytes(text[at..start])
+        at = end + 6
+    }
+    out.push_bytes(text[at..text.len])
+    out.into_str_lossy()
+}

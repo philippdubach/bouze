@@ -460,7 +460,7 @@ priv fn extract_page_sections(
                 let h_inner: view str = html[tag_end + 1..close_pos]
                 let anc_pos: Option<u64> = try { h_inner.find("<a class=\"heading-anchor\"")? }
                 let clean_h = if anc_pos is .Some(ap) { h_inner[0..ap].clone() } else { h_inner.to_owned() }
-                let h_text = collapse_ws(html_decode_basic(strip_html_tags(clean_h)))
+                let h_text = collapse_ws(html_decode_basic(strip_html_tags(strip_footnote_refs(clean_h))))
 
                 while !heading_stack.is_empty() && heading_stack[heading_stack.len() - 1].0 >= level {
                     let _: Option<(u8, str)> = try { heading_stack.pop()? }

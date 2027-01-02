@@ -1,0 +1,74 @@
+namespace bouze
+
+/// Read the first line of a formula that is a block. The result is true if the formula ends in this line, as in `$$x$$`, and
+/// false if it ends in a later line. There is no result for text such as `$$x$$ and more`.
+pub fn md_formula_block(line: [u8]) -> Option<bool> {
+    if !std.bytes.starts_with(line, b"$$") { return .None }
+    let end = md_trim(line, MdSpan { start: 2, end: line.len }).end
+    let next = std.bytes.find(line, 2, end, b"$$")
+    if next == end { return .Some(false) }
+    if next > 2 && next + 2 == end { .Some(true) } else { .None }
+}
+
+/// The byte that ends a formula, and the bytes that can make the next `$` a part of the formula.
+priv const MD_FORMULA_MARKS: std.bytes.ByteSet = std.bytes.ByteSet.of(b"$\\`")
+
+/// The position after the formula `$x$` or `$$x$$` that starts at `at`. There is no result if the `$` at `at` is text, for
+/// example in a price.
+pub fn md_formula_end(text: [u8], at: u64, mut codes: MdCodeSpans) -> Option<u64> {
+    let size = md_run(text, at)
+    let i = at + size
+    if size > 2 || i == text.len { return .None }
+    // `5 $ or 6 $`
+    if size == 1 && std.text.is_ascii_space(text[i]) { return .None }
+    while MD_FORMULA_MARKS.find_first(text, i) is .Some(mark) {
+        i = mark
+        if text[i] == '\\' {
+            i = i + 2
+            continue
+        }
+        let run = md_run(text, i)
+        if text[i] == '`' {
+            i = codes.end(text, i, run) ?? i + run
+            continue
+        }
+        if run == size {
+            // `$5 or $6` and `$5-$6`
+            let is_price = size == 1 && (std.text.is_ascii_space(text[i - 1]) || i + 1 < text.len && std.text.is_ascii_digit(text[i + 1]))
+            return if is_price { .None } else { .Some(i + size) }
+        }
+        i = i + run
+    }
+    .None
+}
+
+/// The address of the style sheet for formulas.
+pub fn math_css_url(opts: MathOptions) -> str {
+    let folder = if opts.output.is_empty() { "/assets/math/" } else { vpath_dir(opts.output) }
+    "${folder}math.0257f140.css"
+}
+
+/// Write the link to the style sheet for formulas if this is the first formula.
+priv fn MdWriter.write_math_link(mut w: MdWriter) {
+    w.out.push_str(w.math_link)
+    w.math_link = ""
+}
+
+/// Write a formula as MathML. `line` is its first line.
+pub fn MdWriter.write_formula(mut w: MdWriter, latex: str, display: bool, line: u64) {
+    match try { latex_to_mathml(latex, display)? } {
+        .Ok(html) => {
+            w.write_math_link()
+            w.out.push_str(html)
+        }
+        .Err(e) => w.errors.push(e.add_lines(line))
+    }
+}
+
+/// Write a formula that is a block. `line` is the line where `text` starts.
+pub fn MdWriter.write_formula_block(mut w: MdWriter, text: MdSpan, line: u64) {
+    w.write_math_link()
+    w.out.push_bytes(b"<div class=\"math\">")
+    w.write_formula(std.text.from_utf8_lossy(text.of(w.doc.text.view_of())), true, line)
+    w.out.push_bytes(b"</div>\n")
+}

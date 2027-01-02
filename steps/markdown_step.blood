@@ -7,15 +7,15 @@ pub fn run_markdown_step(
     move files: Vec<VirtualFile>,
     scopes: ScopeSet,
     ctx: BuildContext,
-) -> StepResult needs { std.tasks.Tasks, std.sys.Stdio } fails { BouzeError } {
+) -> StepResult needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { BouzeError } {
     let default_match = GlobSet.parse(["**/*.md"])
     let match_set = if def.match_globs.is_empty() { default_match } else { GlobSet.parse(def.match_globs) }
     let sources_map = build_sources_map(scopes)
-    let md_opts = ctx.markdown
 
     let any_tabs = std.sync.Atomic.new(false)
     let any_math = std.sync.Atomic.new(false)
     let warnings: Vec<str> = []
+    let errors: Vec<str> = []
     let broken_links: Vec<str> = []
 
     let workers = effective_workers(ctx.parallelism, files.len(), 16u64)
@@ -23,28 +23,32 @@ pub fn run_markdown_step(
         let local_tabs = false
         let local_math = false
         for i in 0..files.len() {
-            process_markdown_file(mut files[i], match_set, scopes, sources_map, md_opts, mut local_tabs, mut local_math, mut warnings, mut broken_links)
+            process_markdown_file(mut files[i], match_set, scopes, sources_map, ctx, mut local_tabs, mut local_math, mut warnings, mut errors, mut broken_links)
         }
         if local_tabs { any_tabs.store(true, .Relaxed) }
         if local_math { any_math.store(true, .Relaxed) }
     } else {
         let cl = par_chunk_len(ctx.parallelism, workers, files.len())
         let shared_warnings = ChunkMessages.new()
+        let shared_errors = ChunkMessages.new()
         let shared_broken = ChunkMessages.new()
         std.tasks.par_for_chunks_mut(mut files, cl, |chunk_idx, mut chunk| {
             let local_tabs = false
             let local_math = false
             let local_warnings: Vec<str> = []
+            let local_errors: Vec<str> = []
             let local_broken: Vec<str> = []
             for j in 0..chunk.len() {
-                process_markdown_file(mut chunk[j], match_set, scopes, sources_map, md_opts, mut local_tabs, mut local_math, mut local_warnings, mut local_broken)
+                process_markdown_file(mut chunk[j], match_set, scopes, sources_map, ctx, mut local_tabs, mut local_math, mut local_warnings, mut local_errors, mut local_broken)
             }
             if local_tabs { any_tabs.store(true, .Relaxed) }
             if local_math { any_math.store(true, .Relaxed) }
             shared_warnings.add(chunk_idx, local_warnings)
+            shared_errors.add(chunk_idx, local_errors)
             shared_broken.add(chunk_idx, local_broken)
         })
         warnings = shared_warnings.join()
+        errors = shared_errors.join()
         broken_links = shared_broken.join()
     }
 
@@ -52,6 +56,9 @@ pub fn run_markdown_step(
         for w in distinct_strs(warnings) {
             std.sys.Stdio.eprintln("warn: markdown: $w")
         }
+    }
+    if !errors.is_empty() {
+        fail err("markdown: ${first_messages(distinct_strs(errors), "error(s)")}")
     }
     if !broken_links.is_empty() {
         fail broken_links_error("markdown", distinct_strs(broken_links))
@@ -80,23 +87,27 @@ priv fn process_markdown_file(
     match_set: GlobSet,
     scopes: ScopeSet,
     sources_map: Map<str, str>,
-    md_opts: MarkdownOptions,
+    ctx: BuildContext,
     mut any_tabs: bool,
     mut any_math: bool,
     mut warnings: Vec<str>,
+    mut errors: Vec<str>,
     mut broken_links: Vec<str>,
-) {
+) needs { std.sys.Fs } {
     if f.is_binary || !match_set.is_match(f.path) {
         return
     }
     if scopes.resolve(f.metadata, "markdown", .None) == .Some(.Bool(false)) {
         return
     }
-    let res = render_bouze_markdown_with_sources(f.text, f.source_path, sources_map, md_opts)
+    let res = render_bouze_markdown_with_sources(f.text, f.source_path, sources_map, ctx.markdown)
     if res.has_tabs { any_tabs = true }
     if res.has_math { any_math = true }
     for w in res.warnings {
-        warnings.push("${f.source_path}: $w")
+        warnings.push("${f.place(ctx.source_dir, w.line, 0)}: ${w.msg}")
+    }
+    for e in res.errors {
+        errors.push("${f.place(ctx.source_dir, e.line, 0)}: ${e.msg}")
     }
     for l in res.broken_links {
         broken_links.push("${f.source_path}: $l")

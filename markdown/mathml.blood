@@ -1,29 +1,72 @@
 namespace bouze
 
-/// Render a LaTeX math expression to MathML using Blood's `math.tex` parser.
-pub fn render_latex_to_mathml(latex: str, display_block: bool) -> str {
-    let doc_res = try { math.tex.parse(latex)? }
-    let .Ok(doc) = doc_res else {
-        let enc = html_encode(latex)
-        return if display_block {
-            "<div class=\"math\"><math display=\"block\"><mtext>$enc</mtext></math></div>"
-        } else {
-            "<math><mtext>$enc</mtext></math>"
-        }
+/// The MathML of a LaTeX formula. The line of an error is the line in the formula.
+pub fn latex_to_mathml(latex: str, display: bool) -> str fails { TextError } {
+    let doc = match try { math.tex.parse(latex)? } {
+        .Ok(doc) => doc
+        .Err(e) => fail formula_error(latex, e)
     }
     let out = std.bytes.Bytes.with_capacity(latex.len() * 4 + 32)
-    if display_block {
-        out.push_str("<div class=\"math\"><math display=\"block\">")
-    } else {
-        out.push_str("<math>")
-    }
+    out.push_str(if display { "<math display=\"block\">" } else { "<math>" })
     emit_math_node(doc, doc.root, mut out)
-    if display_block {
-        out.push_str("</math></div>")
-    } else {
-        out.push_str("</math>")
-    }
+    out.push_str("</math>")
     out.to_str() ?? ""
+}
+
+priv fn formula_error(latex: str, e: math.tex.ParseError) -> TextError {
+    let text: [u8] = latex
+    let at = std.num.min(e.offset, latex.trim_end().len())
+    // A command such as `\foo` or `\begin{foo}`, or a character
+    let end = at + 1
+    if at < text.len && text[at] == '\\' {
+        while end < text.len && std.text.is_ascii_alpha(text[end]) { end = end + 1 }
+        let name = text[at + 1..end]
+        if name == b"begin" || name == b"end" { end = std.bytes.find_byte(text, end, text.len, '}') + 1 }
+        if name.len == 0 { end = end + 1 }
+    }
+    while end < text.len && (text[end] & 0xC0u8) == 0x80u8 { end = end + 1 }
+    let part = formula_part(text, at, end)
+    let msg = match e.kind {
+        .UnknownCommand => "unknown command '$part'"
+        .UnknownEnvironment => "unknown environment '$part'"
+        .UnclosedEnvironment | .MismatchedEnvironment => {
+            let other = if part.starts_with("\\end") { "\\begin" } else { "\\end" }
+            "'$part' has no '$other' with the same name"
+        }
+        .UnclosedGroup => "'$part' is not closed"
+        .UnclosedLeft => "'$part' has no '\\right'"
+        .UnmatchedRight => "'$part' has no '\\left'"
+        .UnexpectedToken => "unexpected '$part'"
+        .UnexpectedAlignment => "'$part' must be in an environment such as '\\begin{aligned}'"
+        .UnexpectedEof => "the formula ends too early"
+        .InvalidDelimiter => "'$part' is not a delimiter"
+        .DoubleScript => "a symbol has two '$part'"
+        .MissingArgument => {
+            // The command with its arguments, or the word that ends with `^` or `_`
+            let before = md_trim(text, MdSpan { start: 0, end: at }).of(text)
+            let is_script = std.bytes.ends_with(before, b"^") || std.bytes.ends_with(before, b"_")
+            let start = std.bytes.rfind_byte(before, if is_script { ' ' } else { '\\' }) ?? 0
+            "an argument is missing after '${formula_part(before, start, before.len)}'"
+        }
+        .DuplicateTag => "a formula can have only one '$part'"
+        .DepthExceeded => "too many groups are in one another"
+        .InputTooLarge | .TooManyTokens | .TooManyNodes | .TooManyMatrixCells => "the formula is too long"
+        _ => "cannot read '${formula_part(text, at, text.len)}'"
+    }
+    TextError { line: 1 + std.bytes.count_byte(text[0..at], '\n'), col: 0, msg: "formula: $msg" }
+}
+
+/// A part of a formula for a message: at most 30 characters, and only one line.
+priv fn formula_part(text: [u8], start: u64, end: u64) -> str {
+    let part = std.text.from_utf8_lossy(text[start..std.num.min(end, text.len)]).trim()
+    let out = ""
+    let count: u64 = 0
+    for c in part.chars() {
+        if c == '\n' || count == 30 { return "$out..." }
+        out.push_char(c)
+        count = count + 1
+    }
+    out
 }
 
 priv fn push_utf8_cp(mut out: std.bytes.Bytes, cp: u32) {
@@ -63,7 +106,8 @@ priv fn emit_math_node(doc: math.tex.MathDoc, id: math.tex.NodeId, mut out: std.
         return
     }
     match doc.nodes[idx] {
-        .Empty => {}
+        // The `2` of `$_2$` needs an element before it
+        .Empty => out.push_str("<mrow></mrow>")
         .Glyph { codepoint, kind, .. } => {
             let is_digit = codepoint >= 48u32 && codepoint <= 57u32
             let is_op = match kind {

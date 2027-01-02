@@ -13,6 +13,9 @@ pub enum MdInline {
     Decoded { text: MdSpan },
     Code { text: MdSpan },
     Html { text: MdSpan },
+    Formula { text: MdSpan, display: bool },
+    /// A reference such as `[^label]` to the footnote `MdDoc.blocks[id]`.
+    FootnoteRef { id: u64 },
     /// An address that is also the text of the link, such as `<https://a.io>`. `url` and `text` are parts of `MdDoc.decoded`.
     Autolink { url: MdSpan, text: MdSpan },
     Link { target: MdTarget },
@@ -26,6 +29,8 @@ pub enum MdInline {
 
 /// The parser for the text of a block: the inline elements of CommonMark, and the deleted text and the links of GitHub.
 pub struct MdInlines {
+    /// True if the text can have formulas.
+    pub math: bool,
     /// The result of `parse`.
     pub events: Vec<MdInline>,
     tokens: Vec<MdToken>,
@@ -80,16 +85,16 @@ priv struct MdBracket {
     pending: u64,
 }
 
-pub fn MdInlines.new() -> MdInlines {
-    MdInlines { events: [], tokens: [], runs: [], pairs: [], pending: [], brackets: [], last_link: 0 }
+pub fn MdInlines.new(math: bool) -> MdInlines {
+    MdInlines { math, events: [], tokens: [], runs: [], pairs: [], pending: [], brackets: [], last_link: 0 }
 }
 
 /// The bytes that can start an inline element, and the bytes of an address without brackets: the `:` of `https://a.io`, the first
 /// `.` of `www.a.io`, and the `@` of `me@a.io`.
-priv const MD_INLINE_MARKS: std.bytes.ByteSet = std.bytes.ByteSet.of(b"\\`*_~[]!&<\n:.@")
+priv const MD_INLINE_MARKS: std.bytes.ByteSet = std.bytes.ByteSet.of(b"\\`*_~[]!&<\n:.@$\x1E")
 
-/// Find the inline elements in the text of a block. `links` has the link definitions of the Markdown text.
-pub fn MdInlines.parse(mut p: MdInlines, text: [u8], links: Map<str, MdTarget>, mut decoded: Vec<u8>) {
+/// Find the inline elements in the text of a block. `links` and `footnotes` are from the `MdDoc` of the Markdown text.
+pub fn MdInlines.parse(mut p: MdInlines, text: [u8], links: Map<str, MdTarget>, footnotes: Map<str, u64>, mut decoded: Vec<u8>) {
     p.tokens.clear()
     p.runs.clear()
     p.pairs.clear()
@@ -132,6 +137,16 @@ pub fn MdInlines.parse(mut p: MdInlines, text: [u8], links: Map<str, MdTarget>, 
                 }
                 i = if end > 0 { end } else { i + run }
             }
+            '$' => {
+                let size = md_run(text, i)
+                let end = if p.math { md_formula_end(text, i, mut codes) ?? 0 } else { 0 }
+                if end > 0 {
+                    p.push_text(from, i)
+                    p.push(.Formula { text: MdSpan { start: i + size, end: end - size }, display: size == 2 })
+                    from = end
+                }
+                i = if end > 0 { end } else { i + size }
+            }
             '*' | '_' | '~' => {
                 let end = i + md_run(text, i)
                 if p.push_run(text, from, MdSpan { start: i, end }) { from = end }
@@ -139,11 +154,16 @@ pub fn MdInlines.parse(mut p: MdInlines, text: [u8], links: Map<str, MdTarget>, 
             }
             '[' => {
                 p.push_text(from, i)
-                p.push_bracket(MdSpan { start: i, end: i + 1 }, false)
-                i = i + 1
+                if md_footnote_ref(text, i, footnotes) is .Some((id, end)) {
+                    p.push(.FootnoteRef { id })
+                    i = end
+                } else {
+                    p.push_bracket(MdSpan { start: i, end: i + 1 }, false)
+                    i = i + 1
+                }
                 from = i
             }
-            '!' if next == '[' => {
+            '!' if next == '[' && md_footnote_ref(text, i + 1, footnotes) is .None => {
                 p.push_text(from, i)
                 p.push_bracket(MdSpan { start: i, end: i + 2 }, true)
                 i = i + 2
@@ -211,6 +231,15 @@ pub fn MdInlines.parse(mut p: MdInlines, text: [u8], links: Map<str, MdTarget>, 
             '@' => {
                 has_mail = true
                 i = i + 1
+            }
+            RAW_REGION_MARKER => {
+                let end = raw_region_end(text, i) ?? 0
+                if end > 0 {
+                    p.push_text(from, i)
+                    p.push(.Html { text: MdSpan { start: i + 1, end: end - 1 } })
+                    from = end
+                }
+                i = if end > 0 { end } else { i + 1 }
             }
             _ => i = i + 1
         }
