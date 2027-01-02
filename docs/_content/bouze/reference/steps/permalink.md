@@ -56,6 +56,14 @@ When a file defines a `pagination:` mapping with `data` and either `size` or `by
 | --- | --- | --- | --- |
 | `root` | folder | `site.content` (default `_content`) | Directory prefix stripped from the start of output paths (`/_content/guide/intro.md` → `/guide/intro/index.md`). Paths outside `root` remain unchanged. |
 
+## Errors
+
+```text
+error: permalink: /_content/guide/intro.md: line 1, col 2 of 'permalink': unknown Liquid tag 'nothing'
+```
+
+The line and the column are in the value of `permalink`.
+
 ## Example
 
 ```yaml title="bouze.yml"

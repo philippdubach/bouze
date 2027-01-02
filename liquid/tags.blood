@@ -355,22 +355,6 @@ priv fn resolve_path_checked(base_dir: str, rel: str) -> Option<str> {
     .Some(out.to_str() ?? "/")
 }
 
-priv fn push_ambient_warning(mut lctx: liquid.TemplateContext, msg: str) {
-    let list: Vec<liquid.Value> = match lctx.get_ambient("__warnings") {
-        .Some(.Array(xs)) => xs
-        _ => []
-    }
-    list.push(.Str(msg.clone()))
-    lctx.set_ambient("__warnings", .Array(move list))
-}
-
-priv fn get_ambient_str(lctx: liquid.TemplateContext, key: str, fallback: str) -> str {
-    match lctx.get_ambient(key) {
-        .Some(.Str(s)) => s
-        _ => fallback.clone()
-    }
-}
-
 priv fn is_ambient_markdown(lctx: liquid.TemplateContext, default_md: bool) -> bool {
     match lctx.get_ambient("__markdown") {
         .Some(.Bool(b)) => b
@@ -420,22 +404,10 @@ pub layer DouzeTags(
         match name {
             "error" => {
                 let msg = if arg.as_value() is .Some(v) { v.to_liquid_str() } else { "" }
-                let span = lctx.tag_span()
-                let tpath = get_ambient_str(lctx, "__template_path", page_path)
-                let loc = if !tpath.is_empty() { "${tpath}(${span.line},${span.col}): $msg" } else { "(${span.line},${span.col}): $msg" }
-                fail liquid.Error.new(.Render, loc)
+                fail liquid.Error.new(.Render, msg)
             }
             "warn" => {
-                let msg = if arg.as_value() is .Some(v) { v.to_liquid_str() } else { "" }
-                let span = lctx.tag_span()
-                let page = if !page_path.is_empty() { page_path.clone() } else { "template" }
-                let tpath = get_ambient_str(lctx, "__template_path", page)
-                let formatted = if tpath == page {
-                    "${page}(${span.line},${span.col}): $msg"
-                } else {
-                    "${page}: ${tpath}(${span.line},${span.col}): $msg"
-                }
-                push_ambient_warning(mut lctx, formatted)
+                lctx.warn(if arg.as_value() is .Some(v) { v.to_liquid_str() } else { "" })
                 .Some(.Normal)
             }
             "include_markdown" => {
@@ -499,9 +471,7 @@ pub layer DouzeTags(
                     .None => false
                 }
                 if !valid {
-                    let span = lctx.tag_span()
-                    let tpath = get_ambient_str(lctx, "__template_path", page_path)
-                    fail liquid.Error.new(.Render, "${tpath}(${span.line},${span.col}): slot takes a name: {% slot \"name\" %}")
+                    fail liquid.Error.new(.Render, "slot takes a name: {% slot \"name\" %}")
                 }
                 .Capture
             }
@@ -587,6 +557,20 @@ pub layer DouzeTags(
     }
 }
 
+/// Message for the template that uses `include_markdown`, from an error or a warning in `text`.
+/// `text` is the file without its front matter and with the marks of `fences`.
+priv fn include_markdown_message(
+    e: liquid.Error,
+    ctx: BuildContext,
+    path: str,
+    line_offset: u64,
+    text: str,
+    fences: FenceTable,
+) -> str {
+    let found = fences.source_error(text, template_error(e, ctx)).add_lines(line_offset)
+    "include_markdown: ${found.in_file(path)}"
+}
+
 priv fn render_include_markdown_tag(
     arg: liquid.TagArg,
     mut lctx: liquid.TemplateContext,
@@ -615,9 +599,7 @@ priv fn render_include_markdown_tag(
         }
     }
     if bad_args {
-        let span = lctx.tag_span()
-        let tpath = get_ambient_str(lctx, "__template_path", page_path)
-        fail liquid.Error.new(.Render, "${tpath}(${span.line},${span.col}): include_markdown takes a path and named arguments: {% include_markdown \"path.md\", name: value %}")
+        fail liquid.Error.new(.Render, "include_markdown takes a path and named arguments: {% include_markdown \"path.md\", name: value %}")
     }
 
     let arg_path = args[0].value.to_liquid_str()
@@ -657,7 +639,9 @@ priv fn render_include_markdown_tag(
 
     let (prot_body, inc_fences) = fence_protect(fm.body, ctx.markdown.math.enabled)
     let sub_tmpl = if has_liquid_syntax(prot_body) {
-        liquid.parse_with(prot_body, shared_opts.parser_options)?
+        try { liquid.parse_with(prot_body, shared_opts.parser_options)? } catch {
+            e => fail liquid.Error.new(.Render, include_markdown_message(e, ctx, resolved, fm.line_offset, prot_body, inc_fences))
+        }
     } else {
         liquid.Template.plain_text(prot_body)
     }
@@ -689,7 +673,6 @@ priv fn render_include_markdown_tag(
         sub_ctx.set_ambient(ae.key, ae.value.clone())
     }
     sub_ctx.set_ambient("__markdown", .Bool(true))
-    sub_ctx.set_ambient("__template_path", .Str(resolved.clone()))
     let next_chain: Vec<liquid.Value> = Vec.with_capacity(chain.len() + 1u64)
     for c in chain {
         next_chain.push(.Str(c.clone()))
@@ -705,13 +688,13 @@ priv fn render_include_markdown_tag(
             DouzeClock(ctx.build_date.unix_sec),
             DouzeTags(scopes, meta, fallback, ctx, shared_opts, page_path, resolved, true, inc_fences, sources_map),
         } {
-            liquid.render_with_host(sub_tmpl, shared_opts, mut sub_ctx)?
+            try { liquid.render_with_host(sub_tmpl, shared_opts, mut sub_ctx)? } catch {
+                e => fail liquid.Error.new(.Render, include_markdown_message(e, ctx, resolved, fm.line_offset, prot_body, inc_fences))
+            }
         }
     }
-
-    // Propagate any warnings emitted inside the included markdown
-    if sub_ctx.get_ambient("__warnings") is .Some(w) {
-        lctx.set_ambient("__warnings", move w)
+    for w in sub_ctx.warnings {
+        lctx.warn(include_markdown_message(w, ctx, resolved, fm.line_offset, prot_body, inc_fences))
     }
 
     let markdown = inc_fences.restore(rendered_raw)
@@ -723,6 +706,12 @@ priv fn render_include_markdown_tag(
         let html = render_bouze_markdown_with_sources(markdown, file_source_path, sources_map, ctx.markdown).html
         out.push_str(html)
     }
+}
+
+/// Message for the template that uses the shortcode, from an error or a warning in the shortcode.
+priv fn ShortcodeDef.message(sc: ShortcodeDef, e: liquid.Error, ctx: BuildContext) -> str {
+    let found = template_error(e, ctx).add_lines(sc.line_offset)
+    "shortcode '${sc.name}' (${file_place(sc.path, found.line, found.col)}): ${found.msg}"
 }
 
 priv fn render_shortcode(
@@ -797,14 +786,13 @@ priv fn render_shortcode(
         sub_ctx.set_value("source", .RawStr(s.clone()))
     }
 
-    // Carry ambient state, switching `__markdown` off (shortcodes emit HTML) and setting `__template_path`
+    // Carry ambient state, switching `__markdown` off (shortcodes emit HTML)
     for ae in lctx.ambient {
-        if ae.key != "__markdown" && ae.key != "__template_path" {
+        if ae.key != "__markdown" {
             sub_ctx.set_ambient(ae.key, ae.value.clone())
         }
     }
     sub_ctx.set_ambient("__markdown", .Bool(false))
-    sub_ctx.set_ambient("__template_path", .Str(sc.path.clone()))
     sub_ctx.set_ambient("__shortcode_depth", .Int((depth + 1u64).to_i64()))
 
     let empty_fences = FenceTable { entries: [] }
@@ -819,22 +807,12 @@ priv fn render_shortcode(
             try {
                 liquid.render_with_host(sc.template, shared_opts, mut sub_ctx)?
             } catch {
-                e => {
-                    let msg = if e.line > 0u64 {
-                        let line = e.line + sc.line_offset
-                        "shortcode '${sc.name}' (${sc.path}($line,${e.col})): ${e.message}"
-                    } else {
-                        "shortcode '${sc.name}' (${sc.path}): ${e.message}"
-                    }
-                    fail liquid.Error.new(.Render, msg)
-                }
+                e => fail liquid.Error.new(.Render, sc.message(e, ctx))
             }
         }
     }
-
-    // Propagate any warnings emitted inside the shortcode
-    if sub_ctx.get_ambient("__warnings") is .Some(w) {
-        lctx.set_ambient("__warnings", move w)
+    for w in sub_ctx.warnings {
+        lctx.warn(sc.message(w, ctx))
     }
 
     let outer_is_md = is_ambient_markdown(lctx, default_is_markdown)
@@ -895,7 +873,7 @@ test "douze tags: error, warn, markdown, slot, include_markdown, and raw regions
     }
     assert err_res is .Err(_)
     if err_res is .Err(e) {
-        assert e.msg.contains("/guide/index.md(2,3): boom PageAuthor")
+        assert e.in_file("/guide/index.md") == "/guide/index.md(2,3): boom PageAuthor"
     }
 
     // 2. {% warn %} collects warning with line and column without failing
@@ -906,7 +884,7 @@ test "douze tags: error, warn, markdown, slot, include_markdown, and raw regions
     )?
     assert warn_res.output == "hello\nworld"
     assert warn_res.warnings.len() == 1u64
-    assert warn_res.warnings[0] == "/guide/index.md(2,1): watch out"
+    assert warn_res.warnings[0].in_file("/guide/index.md") == "/guide/index.md(2,1): watch out"
 
     // 3. {% markdown %} and {% slot %} inside HTML page
     let html_md = render_liquid_page_opts(

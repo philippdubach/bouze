@@ -69,9 +69,10 @@ Front matter `title` and `description` strings containing `{{` are automatically
 ## Errors
 
 ```text
-error: 'pagination.size' must be a positive integer
-error: 'pagination.data' must name a list or an object, 'title' is neither
-error: 'C#' and 'C++' of 'tags' would share the url of 'c'
+error: paginate: /_content/tags.html: 'pagination.size' must be a positive integer
+error: paginate: /_content/tags.html: 'pagination.data' must name a list or an object, 'title' is neither
+error: paginate: /_content/tags.html: 'C#' and 'C++' of 'tags' would share the url of 'c'
+error: paginate: /_content/tags.html: line 1, col 9 of 'title': unknown Liquid tag 'nothing'
 ```
 
 ## Example

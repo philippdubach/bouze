@@ -342,6 +342,16 @@ pub fn FenceTable.restore(ft: FenceTable, text: str) -> str {
     res
 }
 
+/// Error with the position in the source, from an error in the text with the marks of `fence_protect`.
+pub fn FenceTable.source_error(ft: FenceTable, text: str, e: TextError) -> TextError {
+    if e.line == 0 {
+        return e.clone()
+    }
+    let before = ft.restore(text[0..line_col_offset(text, e.line, e.col)].clone())
+    let (line, col) = line_col(before, before.len())
+    TextError { line, col, msg: e.msg.clone() }
+}
+
 pub fn split_lines_keep_nl(text: str) -> Vec<str> {
     let out: Vec<str> = []
     let start: u64 = 0

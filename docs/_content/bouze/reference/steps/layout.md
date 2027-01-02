@@ -30,7 +30,8 @@ None. Layouts are loaded from `site.includes` (default `_includes/`) configured 
 ```text
 error: layout 'post.html' not found in '/_includes/' (used by '/blog/hello/index.html')
 error: layout chain exceeded max depth of 32 starting from 'doc.html' (used by '/guide/index.html')
-error: layout 'base.html' for '/index.html': ...
+error: layout: /_includes/base.html(5,1): unexpected token in Liquid expression
+error: layout: /_content/index.md: /_includes/base.html(5,1): divided by 0
 ```
 
 ## Example

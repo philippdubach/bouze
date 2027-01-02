@@ -489,6 +489,19 @@ priv fn line_col(text: str, at: u64) -> (u64, u64) {
     (line, col)
 }
 
+/// Byte offset of a line and a column. This is the inverse of `line_col`.
+priv fn line_col_offset(text: str, line: u64, col: u64) -> u64 {
+    let at: u64 = 0
+    for _ in 1..line {
+        let next: Option<u64> = try { text.find_from("\n", at)? }
+        at = (next ?? text.len() - 1) + 1
+    }
+    for _ in 1..col {
+        at = at + first_char(text[at..text.len()]).len()
+    }
+    at
+}
+
 priv fn attach_xml_child(mut stack_nodes: Vec<Node>, mut root: Option<Node>, name: str, move child: Node) {
     if stack_nodes.is_empty() {
         let r = Node.empty_obj()
@@ -615,7 +628,7 @@ pub fn split_frontmatter(raw: str) -> FrontMatterResult fails { TextError } {
                 }
             } catch {
                 // `fm_text` starts on line 2 of the file
-                e => fail TextError { line: if e.line > 0 { e.line + 1 } else { 0 }, ..e }
+                e => fail e.add_lines(1)
             }
             let data = match parsed {
                 .Obj(_) => move parsed

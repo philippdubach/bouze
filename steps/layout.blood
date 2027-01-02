@@ -1,7 +1,8 @@
 namespace bouze
 
 priv struct ParsedLayoutLayer {
-    pub name: str,
+    pub path: str,
+    pub line_offset: u64,
     pub body_len: u64,
     pub has_liquid: bool,
     pub body: str,
@@ -152,10 +153,10 @@ priv fn render_file_with_chain(
                 sources_map,
             )?
         } catch {
-            e => fail err("layout '${layer.name}' for '${f.path}': ${e.msg}")
+            e => fail err("layout: ${f.name()}: ${e.add_lines(layer.line_offset).in_file(layer.path)}")
         }
         for w in rendered.warnings {
-            warnings.push(w.clone())
+            warnings.push("${f.name()}: ${w.add_lines(layer.line_offset).in_file(layer.path)}")
         }
         cur_content = move rendered.output
     }
@@ -176,21 +177,25 @@ priv fn resolve_layout_chain(initial: str, file_path: str, ctx: BuildContext) ->
         let .Some(raw_src) = ctx.load_include(cur_name) else {
             fail err("layout '$cur_name' not found in '${ctx.site.includes_folder}' (used by '$file_path')")
         }
+        let path = ctx.include_path(cur_name)
         let fm = try { split_frontmatter(raw_src)? } catch {
-            e => fail err("layout: ${e.in_file(ctx.include_path(cur_name))}")
+            e => fail err("layout: ${e.in_file(path)}")
         }
         // Inner layout frontmatter overrides outer layout frontmatter
         let layered = node_obj_overlay(fm.data, cur_fallback)
         cur_fallback = layered.clone()
         let has_liq = has_liquid_syntax(fm.body)
         let template = if has_liq {
-            parse_douze_liquid_with_ctx(fm.body, ctx)?
+            try { parse_douze_liquid_with_ctx(fm.body, ctx)? } catch {
+                e => fail err("layout: ${e.add_lines(fm.line_offset).in_file(path)}")
+            }
         } else {
             liquid.Template.plain_text("")
         }
         let body_len = fm.body.len()
         chain.push(ParsedLayoutLayer {
-            name: cur_name.clone(),
+            path: move path,
+            line_offset: fm.line_offset,
             body_len,
             has_liquid: has_liq,
             body: fm.body,

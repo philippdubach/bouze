@@ -58,8 +58,10 @@ Added by Bouze on top of standard Liquid (`liquid/tags.blood`):
 ```
 
 Both take any Liquid expression (including filters):
-- `error` fails the build with the template path, 1-based `(line,column)`, and evaluated message.
-- `warn` logs a `warn:` message to `stderr` with the page/template path and `(line,column)` (suppressed by `--quiet`) and continues rendering.
+- `error` stops the build. The message shows the file, line, and column of the tag.
+- `warn` prints the same text to `stderr` after `warn:`, and the build continues. `--quiet` hides the text.
+
+[Troubleshooting](../guide/troubleshooting.md) shows the forms of a position.
 
 ### `markdown`
 

@@ -126,24 +126,30 @@ pub fn resolve_permalink_cached(
         let tidx = if tmpl_idx.lookup(perm_text) is .Some(idx) {
             idx
         } else {
-            let parsed = parse_douze_liquid_with_ctx(perm_text, ctx)?
+            let parsed = try { parse_douze_liquid_with_ctx(perm_text, ctx)? } catch {
+                e => fail err(e.in_key("permalink"))
+            }
             let idx = tmpls.len()
             tmpls.push(move parsed)
             tmpl_idx.insert(perm_text.clone(), idx)
             idx
         }
-        let r = render_parsed_liquid_page_opts(
-            tmpls[tidx],
-            shared_opts,
-            scopes,
-            meta,
-            .None,
-            ctx,
-            [],
-            "",
-            "",
-            empty_sources,
-        )?
+        let r = try {
+            render_parsed_liquid_page_opts(
+                tmpls[tidx],
+                shared_opts,
+                scopes,
+                meta,
+                .None,
+                ctx,
+                [],
+                "",
+                "",
+                empty_sources,
+            )?
+        } catch {
+            e => fail err(e.in_key("permalink"))
+        }
         r.output
     } else {
         perm_text
@@ -263,9 +269,13 @@ priv fn process_permalink_file(
         return
     }
 
-    let resolved = resolve_permalink_cached(
-        f, f.metadata, scopes, ctx, root, shared_opts, empty_sources, mut tmpl_idx, mut tmpls,
-    )?
+    let resolved = try {
+        resolve_permalink_cached(
+            f, f.metadata, scopes, ctx, root, shared_opts, empty_sources, mut tmpl_idx, mut tmpls,
+        )?
+    } catch {
+        e => fail err("permalink: ${f.name()}: ${e.msg}")
+    }
     let .Some(new_path) = resolved else {
         // permalink: false drops the file
         f.path = ""

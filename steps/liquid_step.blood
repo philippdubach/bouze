@@ -27,7 +27,7 @@ pub fn run_liquid_step(
     move files: Vec<VirtualFile>,
     scopes: ScopeSet,
     ctx: BuildContext,
-) -> StepResult needs { std.tasks.Tasks, std.sys.Stdio } fails { BouzeError } {
+) -> StepResult needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { BouzeError } {
     let templates = TemplateFiles.of(def)
     let encode_opt = if def.with_opts.obj_get("encode") is .Some(.Str(s)) { s } else { "auto" }
     let protect_fences = def.with_opts.obj_get("protect") != .Some(.Str("none"))
@@ -119,7 +119,7 @@ priv fn process_liquid_file(
     scopes: ScopeSet,
     ctx: BuildContext,
     mut warnings: Vec<str>,
-) fails { BouzeError } {
+) needs { std.sys.Fs } fails { BouzeError } {
     if f.is_binary || !has_liquid_syntax(f.text) || !templates.contains(f) {
         return
     }
@@ -154,11 +154,11 @@ priv fn process_liquid_file(
             sources_map,
         )?
     } catch {
-        e => fail err("liquid: ${f.path}: ${e.msg}")
+        e => fail err("liquid: ${f.place(ctx.source_dir, e.line, e.col)}: ${e.msg}")
     }
 
     for w in rendered.warnings {
-        warnings.push(w.clone())
+        warnings.push("${f.place(ctx.source_dir, w.line, w.col)}: ${w.msg}")
     }
     if rendered.captured is .Obj(entries) {
         for e in entries {
@@ -236,12 +236,12 @@ test "strict stops the build for an undefined variable and not for a missing pro
         opts.source_dir = root.clone()
         opts.quiet = true
         for (strict, body, expected) in [
-            ("true", "{{ titel }}", "error: liquid: /index.md: line 1, col 1: undefined variable 'titel'"),
-            ("true", "{{ titel.size }}", "error: liquid: /index.md: line 1, col 1: undefined variable 'titel'"),
-            ("true", "{% include 'text.html' %}", "error: liquid: /index.md: 'text.html': line 1, col 16: undefined variable 'titel'"),
-            ("true", "{% include_markdown 'part.md' %}", "error: liquid: /index.md: line 1, col 1: undefined variable 'text'"),
-            ("true", "{% note titel %}", "error: liquid: /index.md: line 1, col 1: undefined variable 'titel'"),
-            ("true", "{{ collection.all }}", "error: liquid: /index.md: line 1, col 1: undefined variable 'collection'"),
+            ("true", "{{ titel }}", "error: liquid: /_content/index.md(5,1): undefined variable 'titel'"),
+            ("true", "{{ titel.size }}", "error: liquid: /_content/index.md(5,1): undefined variable 'titel'"),
+            ("true", "{% include 'text.html' %}", "error: liquid: /_content/index.md: /_includes/text.html(1,16): undefined variable 'titel'"),
+            ("true", "{% include_markdown 'part.md' %}", "error: liquid: /_content/index.md(5,1): include_markdown: /_content/part.md(4,1): undefined variable 'text'"),
+            ("true", "{% note titel %}", "error: liquid: /_content/index.md(5,1): undefined variable 'titel'"),
+            ("true", "{{ collection.all }}", "error: liquid: /_content/index.md(5,1): undefined variable 'collection'"),
             ("true", "{% note %}{% include_markdown 'part.md', text: title %}", "()A"),
             ("true", "{{ title }}{{ page.titel }}{{ site.url }}{{ none }}{{ none.x }}{{ collections.blog }}{{ title.x }}{{ collections.all | size }}", "A1"),
             ("true", "```\n{{ titel }}\n```\n{% raw %}{{ titel }}{% endraw %}", "```\n{{ titel }}\n```\n{{ titel }}"),

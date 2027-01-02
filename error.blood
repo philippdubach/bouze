@@ -22,6 +22,20 @@ pub fn TextError.in_file(e: TextError, path: str) -> str {
     "${file_place(path, e.line, e.col)}: ${e.msg}"
 }
 
+/// Error in a file from an error in the text after the first `lines` lines of the file.
+pub fn TextError.add_lines(e: TextError, lines: u64) -> TextError {
+    TextError { line: if e.line > 0 { e.line + lines } else { 0 }, col: e.col, msg: e.msg.clone() }
+}
+
+/// Message with the position in the text of a front matter key, for example `line 1, col 2 of 'permalink': ...`.
+pub fn TextError.in_key(e: TextError, key: str) -> str {
+    if e.line == 0 {
+        "'$key': ${e.msg}"
+    } else {
+        "line ${e.line}, col ${e.col} of '$key': ${e.msg}"
+    }
+}
+
 /// Text for a position in a file: `path(line,col)`, `path(line)` if `col` is 0, or `path` if `line` is 0.
 pub fn file_place(path: str, line: u64, col: u64) -> str {
     if line == 0 {
@@ -88,7 +102,7 @@ test "the line of a text in its source" {
     }
 }
 
-test "an error shows the step, the file, and the line" {
+test "an error or a warning shows the step, the file, and the line" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("bouze-errors")?
         defer { let _ = try { dir.close()? } }
@@ -111,22 +125,55 @@ test "an error shows the step, the file, and the line" {
             ([("bouze.yml", checks.clone()), ("_content/p.md", "{% include 'i.html' %}\n{% assign x = 1 -%}\ntext\n"), ("_includes/i.html", "1\n```")], "check-markdown: /_content/p.md: line 2 of the rendered Markdown: unclosed code fence"),
             // The include has one line, so the line of its tag is the line of the code fence
             ([("bouze.yml", checks.clone()), ("_content/p.md", "---\na: 1\n---\n{% include 'i.html' %}\ntext\n"), ("_includes/i.html", "```")], "check-markdown: /_content/p.md(4): unclosed code fence"),
+            // A step before `liquid` changed the line
+            ([("bouze.yml", "steps:\n  a: { inputs: '_content/**', uses: frontmatter }\n  b: { needs: a, uses: headings }\n  c: { needs: b, uses: liquid }\n"), ("_content/p.html", "---\na: 1\n---\n<p>a</p>\n<h2>b</h2>{% error 'boom' %}\n")], "liquid: /_content/p.html(5): boom"),
+            // Liquid in pages
+            ([("_content/a b.md", "---\r\na: 1\r\n---\r\n\r\né {% nothing %}\r\n")], "liquid: /_content/a b.md(5,3): unknown Liquid tag 'nothing'"),
+            ([("_content/p.md", "+++\na = 1\n+++\n{{ 1 | divided_by: 0 }}\n")], "liquid: /_content/p.md(4,1): divided by 0"),
+            ([("_content/p.md", "\u{FEFF}---\na: 1\n---\n{% error 'boom ' | append: a %}\n")], "liquid: /_content/p.md(4,1): boom 1"),
+            ([("_content/p.md", "```\n{{ x }}\n```\n~~~\n{{ x }}\n~~~\n é{% nothing %}\n")], "liquid: /_content/p.md(7,3): unknown Liquid tag 'nothing'"),
+            ([("_content/p.md", "```\n{{ x }}\n```\n{% warn 'a' %}\n{% for i in (1..2) %}\n{% warn i %}{% endfor %}")], "warn: /_content/p.md(4,1): a\nwarn: /_content/p.md(6,1): 1\nwarn: /_content/p.md(6,1): 2"),
+            // Liquid in includes
+            ([("_content/p.md", "---\na: 1\n---\n{% include 'i' %}\n"), ("_includes/i.html", "1\r\n2\r\n{% if %}x{% endif %}\r\n")], "liquid: /_content/p.md: /_includes/i.html(3,1): expected condition expression"),
+            ([("_content/p.md", "{% include 'i.html' %}\n"), ("_includes/i.html", "---\na: 1\n---\n {% error 'boom' %}")], "liquid: /_content/p.md: /_includes/i.html(4,2): boom"),
+            ([("_content/p.md", "{% render 'i.html' %}\n"), ("_includes/i.html", "---\na: 1\n---\n\n{% warn 'a' %}")], "warn: /_content/p.md: /_includes/i.html(5,1): a"),
+            ([("_content/p.md", "{% include 'i.html' %}\n"), ("_includes/i.html", "---\na: b: c\n---\n")], "liquid: /_content/p.md: /_includes/i.html(2,5): mapping values are not allowed in this context"),
+            ([("_content/p.md", "{% include 'i.html' %}\n"), ("_includes/i.html", "1\n{% include 'none' %}")], "liquid: /_content/p.md: /_includes/i.html(2,1): include 'none' not found in '/_includes/'"),
+            ([("_content/p.md", "1\n{% include_markdown 'a/b.md' %}\n"), ("_content/a/b.md", "---\nliquid: false\n---\n```\n{{ x }}\n```\n{% nothing %}")], "liquid: /_content/p.md(2,1): include_markdown: /_content/a/b.md(7,1): unknown Liquid tag 'nothing'"),
+            ([("_content/p.md", "1\n{% include_markdown 'a/b.md' %}\n"), ("_content/a/b.md", "---\nliquid: false\n---\n{% warn 'a' %}")], "warn: /_content/p.md(2,1): include_markdown: /_content/a/b.md(4,1): a"),
+            // Liquid in shortcodes
+            ([("_content/p.md", "{% card %}\n"), ("_includes/shortcodes/card.html", "---\nargs: [a]\n---\n1\n{% nothing %}")], "/_includes/shortcodes/card.html(5,1): unknown Liquid tag 'nothing'"),
+            ([("_content/p.md", "---\na: 1\n---\n {% card %}\n"), ("_includes/shortcodes/card.html", "---\nargs: [a]\n---\n1\n{% error 'boom' %}")], "liquid: /_content/p.md(4,2): shortcode 'card' (/_includes/shortcodes/card.html(5,1)): boom"),
+            ([("_content/p.md", "---\na: 1\n---\n {% card %}\n"), ("_includes/shortcodes/card.html", "---\nargs: [a]\n---\n1\n{% warn 'a' %}")], "warn: /_content/p.md(4,2): shortcode 'card' (/_includes/shortcodes/card.html(5,1)): a"),
+            ([("_content/p.md", "{% card %}\n"), ("_includes/shortcodes/card.html", "{% include 'i.html' %}"), ("_includes/i.html", "1\n{% error 'boom' %}")], "liquid: /_content/p.md(1,1): shortcode 'card' (/_includes/shortcodes/card.html): /_includes/i.html(2,1): boom"),
+            // Liquid in layouts
+            ([("_content/p.md", "---\nlayout: base.html\n---\n"), ("_includes/base.html", "---\na: 1\n---\n<p>\n{{ | }}\n")], "layout: /_includes/base.html(5,1): unexpected token in Liquid expression"),
+            ([("_content/p.md", "---\nlayout: base\n---\n"), ("_includes/base.html", "---\na: 1\n---\n<p>\n{% error 'boom' %}\n")], "layout: /_content/p.md: /_includes/base.html(5,1): boom"),
+            ([("_content/p.md", "---\nlayout: base\n---\n"), ("_includes/base.html", "---\na: 1\n---\n<p>\n{% warn 'a' %}\n")], "warn: /_content/p.md: /_includes/base.html(5,1): a"),
+            ([("_content/p.md", "---\nlayout: base\n---\n"), ("_includes/base.html", "{% include 'i' %}\n"), ("_includes/i.liquid", "1\n{% error 'boom' %}")], "layout: /_content/p.md: /_includes/base.html: /_includes/i.liquid(2,1): boom"),
+            // Liquid in values of the front matter
+            ([("_content/p.md", "---\npermalink: /{% nothing %}\n---\n")], "permalink: /_content/p.md: line 1, col 2 of 'permalink': unknown Liquid tag 'nothing'"),
+            ([("_content/p.md", "---\npermalink: '/{{ 1 | divided_by: 0 }}'\n---\n")], "permalink: /_content/p.md: line 1, col 2 of 'permalink': divided by 0"),
+            ([("_content/p.md", "---\ntitle: a {% nothing %}\nlist: [1, 2]\npagination: { data: list, size: 1 }\n---\n")], "paginate: /_content/p.md: line 1, col 3 of 'title': unknown Liquid tag 'nothing'"),
+            ([("_content/p.md", "---\nlist: [1, 2]\npagination: { data: list, size: 1 }\n---\n{% if pagination.pageNumber == 1 %}{% error 'boom' %}{% endif %}")], "liquid: /_content/p.md(5,36): boom"),
+            ([("_content/p.md", "---\nlist: [1, 2]\npagination: { data: list, size: 0 }\n---\n")], "paginate: /_content/p.md: 'pagination.size' must be a positive integer"),
         ]
         for i in 0..cases.len() {
             let opts = BuildOptions.default()
             opts.source_dir = "${dir.path()}/$i"
             opts.output_dir = "${opts.source_dir}/_site"
-            opts.quiet = true
             for (path, text) in cases[i].0 {
                 let file = "${opts.source_dir}/$path"
                 std.sys.Fs.make_dir_all(vpath_get_dir(file))?
                 std.sys.write_text(file, text)?
             }
-            let msg = match try { run_build(opts.clone())? } {
-                .Ok(_) => "no error"
-                .Err(e) => e.msg
+            let found = provide { std.sys.Stdio.Capture } {
+                match try { run_build(opts.clone())? } {
+                    .Ok(_) => std.sys.Stdio.Capture.stderr_text()?.trim()
+                    .Err(e) => e.msg
+                }
             }
-            std.r#test.assert_eq_str("site $i", msg, cases[i].1)
+            std.r#test.assert_eq_str("site $i", found, cases[i].1)
         }
     }
 }

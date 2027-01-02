@@ -43,7 +43,10 @@ If the step has a `match`, it renders only the files of `match`. The names of th
 ## Errors
 
 ```text
-error: liquid: /index.md: undefined variable 'titel'
+error: liquid: /_content/index.md(7,1): unknown Liquid tag 'nothing'
+error: liquid: /_content/index.md(7,1): undefined variable 'titel'
+error: liquid: /_content/index.md: /_includes/card.html(3,1): expected condition expression
+error: liquid: /_content/index.md(7,1): shortcode 'note' (/_includes/shortcodes/note.html(5,1)): divided by 0
 error: ./bouze.yml: option 'strict' for step 'render' must be true or false
 ```
 

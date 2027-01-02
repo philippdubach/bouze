@@ -21,7 +21,9 @@ pub fn run_paginate_step(
             out.push(move f)
             continue
         }
-        let expanded = paginate_file(f, scopes, mut ctx, root)?
+        let expanded = try { paginate_file(f, scopes, mut ctx, root)? } catch {
+            e => fail err("paginate: ${f.name()}: ${e.msg}")
+        }
         for p in move expanded {
             out.push(move p)
         }
@@ -162,15 +164,14 @@ priv fn build_paginated_pages(
     let perm_tmpl_idx: Map<str, u64> = Map.new()
     let perm_tmpls: Vec<liquid.Template> = []
 
-    let title_tmpl: Option<liquid.Template> = if file.metadata.get_own("title") is .Some(.Str(t)) && has_liquid_syntax(t) {
-        .Some(parse_douze_liquid_with_ctx(t, ctx)?)
-    } else {
-        .None
-    }
-    let desc_tmpl: Option<liquid.Template> = if file.metadata.get_own("description") is .Some(.Str(d)) && has_liquid_syntax(d) {
-        .Some(parse_douze_liquid_with_ctx(d, ctx)?)
-    } else {
-        .None
+    let templates: Vec<(str, liquid.Template)> = []
+    for key in ["title", "description"] {
+        if file.metadata.get_own(key) is .Some(.Str(text)) && has_liquid_syntax(text) {
+            let parsed = try { parse_douze_liquid_with_ctx(text, ctx)? } catch {
+                e => fail err(e.in_key(key))
+            }
+            templates.push((key.clone(), move parsed))
+        }
     }
 
     let metas: Vec<Metadata> = Vec.with_capacity(page_count)
@@ -200,13 +201,11 @@ priv fn build_paginated_pages(
         meta.set("pagination", move pag)
 
         // Render Liquid (`{{` or `{%`) in frontmatter `title` and `description` reusing pre-parsed ASTs
-        if title_tmpl is .Some(tt) {
-            let r = render_parsed_liquid_page_opts(tt, shared_opts, scopes, meta, .None, ctx, [], "", "", empty_sources)?
-            meta.set("title", .Str(move r.output))
-        }
-        if desc_tmpl is .Some(dt) {
-            let r = render_parsed_liquid_page_opts(dt, shared_opts, scopes, meta, .None, ctx, [], "", "", empty_sources)?
-            meta.set("description", .Str(move r.output))
+        for (key, tmpl) in templates {
+            let r = try { render_parsed_liquid_page_opts(tmpl, shared_opts, scopes, meta, .None, ctx, [], "", "", empty_sources)? } catch {
+                e => fail err(e.in_key(key))
+            }
+            meta.set(key, .Str(move r.output))
         }
 
         let resolved = resolve_permalink_cached(

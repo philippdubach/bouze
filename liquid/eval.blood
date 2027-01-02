@@ -3,7 +3,7 @@ namespace bouze
 pub struct RenderResult {
     pub output: str,
     pub captured: Node,
-    pub warnings: Vec<str>,
+    pub warnings: Vec<TextError>,
 }
 
 /// Parser options used by Douze templates (`{% liquid %}`, trailing `?`, and Douze built-in custom tags).
@@ -12,21 +12,32 @@ pub fn douze_parser_options() -> liquid.ParserOptions {
 }
 
 /// Parse a Douze Liquid template using `pkg/liquid`.
-pub fn parse_douze_liquid(src: str) -> liquid.Template fails { BouzeError } {
+pub fn parse_douze_liquid(src: str) -> liquid.Template fails { TextError } {
     try {
         liquid.parse_with(src, douze_parser_options())?
     } catch {
-        e => fail err(e.format())
+        e => fail TextError { line: e.line, col: e.col, msg: e.message }
     }
 }
 
 /// Parse a Douze Liquid template with all shortcodes registered on `ctx`.
-pub fn parse_douze_liquid_with_ctx(src: str, ctx: BuildContext) -> liquid.Template fails { BouzeError } {
+pub fn parse_douze_liquid_with_ctx(src: str, ctx: BuildContext) -> liquid.Template fails { TextError } {
     try {
         liquid.parse_with(src, douze_parser_options_for_ctx(ctx))?
     } catch {
-        e => fail err(e.format())
+        e => fail TextError { line: e.line, col: e.col, msg: e.message }
     }
+}
+
+/// Error or warning of a template. If it is in an include, the message starts with the position in the include.
+priv fn template_error(e: liquid.Error, ctx: BuildContext) -> TextError {
+    let found = TextError { line: e.line, col: e.col, msg: e.message.clone() }
+    if e.partial.is_empty() {
+        return found
+    }
+    let fm = try { split_frontmatter(ctx.load_include(e.partial) ?? "")? }
+    let lines = if fm is .Ok(f) { f.line_offset } else { 0 }
+    TextError { line: 0, col: 0, msg: found.add_lines(lines).in_file(ctx.include_path(e.partial)) }
 }
 
 priv fn map_encoder(enc: EncoderKind) -> liquid.EncoderKind {
@@ -375,7 +386,7 @@ priv layer DouzeTemplateLoader(ctx: BuildContext): liquid.TemplateLoader {
         let fm = try {
             split_frontmatter(tmpl_src)?
         } catch {
-            e => fail liquid.Error.new(.Render, e.in_file(ctx.include_path(name)))
+            e => fail liquid.Error { kind: .Render, message: e.msg, line: e.line, col: e.col, partial: name.clone() }
         }
         if !has_liquid_syntax(fm.body) {
             return .Some(.PlainText(fm.body))
@@ -474,18 +485,6 @@ pub fn make_douze_options_with_partials(
     opts
 }
 
-priv fn extract_ambient_warnings(lctx: liquid.TemplateContext) -> Vec<str> {
-    let out: Vec<str> = []
-    if lctx.get_ambient("__warnings") is .Some(.Array(xs)) {
-        for x in xs {
-            if x is .Str(s) {
-                out.push(s.clone())
-            }
-        }
-    }
-    out
-}
-
 /// Render a Liquid template string with full page context (for `error`, `warn`, `markdown`, `slot`,
 /// `include_markdown`, and shortcodes) using a shared pre-populated `liquid.TemplateOptions`.
 pub fn render_liquid_page_opts(
@@ -502,7 +501,7 @@ pub fn render_liquid_page_opts(
     file_source_path: str,
     is_markdown: bool,
     sources_map: Map<str, str>,
-) -> RenderResult fails { BouzeError } {
+) -> RenderResult fails { TextError } {
     let work_src = src.clone()
     let fences = FenceTable { entries: [] }
     if protect_fences {
@@ -513,13 +512,12 @@ pub fn render_liquid_page_opts(
     if !has_liquid_syntax(work_src) {
         return RenderResult { output: src.clone(), captured: Node.empty_obj(), warnings: [] }
     }
-    let tmpl = parse_douze_liquid_with_ctx(work_src, ctx)?
+    let tmpl = try { parse_douze_liquid_with_ctx(work_src, ctx)? } catch {
+        e => fail fences.source_error(work_src, e)
+    }
     let lctx = liquid.TemplateContext.new()
     lctx.encoder = .Some(map_encoder(enc))
     lctx.set_ambient("__markdown", .Bool(is_markdown))
-    if !page_path.is_empty() {
-        lctx.set_ambient("__template_path", .Str(page_path.clone()))
-    }
     for pair in extra_locals {
         lctx.set_value(pair.0, liquid_val_to_value(pair.1.clone()))
     }
@@ -534,7 +532,7 @@ pub fn render_liquid_page_opts(
             try {
                 liquid.render_with_host(tmpl, opts, mut lctx)?
             } catch {
-                e => fail err(e.format())
+                e => fail fences.source_error(work_src, template_error(e, ctx))
             }
         }
     }
@@ -544,7 +542,10 @@ pub fn render_liquid_page_opts(
         let val_s = e.value.to_liquid_str()
         final_captured.obj_set(e.key, .Str(fences.restore(val_s)))
     }
-    let warnings = extract_ambient_warnings(lctx)
+    let warnings: Vec<TextError> = []
+    for w in lctx.warnings {
+        warnings.push(fences.source_error(work_src, template_error(w, ctx)))
+    }
     RenderResult { output: final_out, captured: final_captured, warnings }
 }
 
@@ -559,7 +560,7 @@ pub fn render_liquid_opts(
     ctx: BuildContext,
     protect_fences: bool,
     extra_locals: Vec<(str, LiquidVal)>,
-) -> RenderResult fails { BouzeError } {
+) -> RenderResult fails { TextError } {
     let sources_map = build_sources_map(scopes)
     render_liquid_page_opts(
         src, opts, enc, scopes, meta, fallback, ctx, protect_fences, extra_locals,
@@ -577,7 +578,7 @@ pub fn render_liquid(
     enc: EncoderKind,
     protect_fences: bool,
     extra_locals: Vec<(str, LiquidVal)>,
-) -> RenderResult fails { BouzeError } {
+) -> RenderResult fails { TextError } {
     let opts = make_douze_options_with_partials(src.len() + 64u64, ctx, enc)
     render_liquid_opts(src, opts, enc, scopes, meta, fallback, ctx, protect_fences, extra_locals)?
 }
@@ -594,12 +595,9 @@ pub fn render_parsed_liquid_page_opts(
     page_path: str,
     file_source_path: str,
     sources_map: Map<str, str>,
-) -> RenderResult fails { BouzeError } {
+) -> RenderResult fails { TextError } {
     let lctx = liquid.TemplateContext.new()
     lctx.set_ambient("__markdown", .Bool(false))
-    if !page_path.is_empty() {
-        lctx.set_ambient("__template_path", .Str(page_path.clone()))
-    }
     for pair in move extra_locals {
         lctx.set_value(pair.0, liquid_val_to_value(move pair.1))
     }
@@ -615,7 +613,7 @@ pub fn render_parsed_liquid_page_opts(
             try {
                 liquid.render_with_host(tmpl, opts, mut lctx)?
             } catch {
-                e => fail err(e.format())
+                e => fail template_error(e, ctx)
             }
         }
     }
@@ -623,7 +621,10 @@ pub fn render_parsed_liquid_page_opts(
     for e in lctx.captured {
         captured.obj_set(e.key, .Str(e.value.to_liquid_str()))
     }
-    let warnings = extract_ambient_warnings(lctx)
+    let warnings: Vec<TextError> = []
+    for w in lctx.warnings {
+        warnings.push(template_error(w, ctx))
+    }
     RenderResult { output, captured, warnings }
 }
 
@@ -636,7 +637,7 @@ pub fn render_parsed_liquid_opts(
     fallback: Option<Node>,
     ctx: BuildContext,
     move extra_locals: Vec<(str, LiquidVal)>,
-) -> RenderResult fails { BouzeError } {
+) -> RenderResult fails { TextError } {
     let sources_map = build_sources_map(scopes)
     render_parsed_liquid_page_opts(tmpl, opts, scopes, meta, fallback, ctx, move extra_locals, "", "", sources_map)?
 }
@@ -651,7 +652,7 @@ pub fn render_parsed_liquid(
     ctx: BuildContext,
     enc: EncoderKind,
     move extra_locals: Vec<(str, LiquidVal)>,
-) -> RenderResult fails { BouzeError } {
+) -> RenderResult fails { TextError } {
     let opts = make_douze_options_with_partials(cap_hint, ctx, enc)
     render_parsed_liquid_opts(tmpl, opts, scopes, meta, fallback, ctx, move extra_locals)?
 }
