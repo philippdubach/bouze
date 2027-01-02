@@ -50,7 +50,7 @@ pub fn step_options(uses: str) -> Option<KnownNames> {
 pub fn section_keys(section: str) -> KnownNames {
     let (used, ignored): (Vec<str>, Vec<str>) = match section {
         "" => (["site", "markdown", "steps"], ["vars"])
-        "site" => (["content", "data", "includes", "shortcodes", "output", "url", "sitemap"], ["code", "theme", "parallelism", "liquid-tag: true", "locales", "timezone: UTC"])
+        "site" => (["content", "data", "includes", "shortcodes", "output", "url", "sitemap", "parallelism"], ["code", "theme", "liquid-tag: true", "locales", "timezone: UTC"])
         "markdown" => (["extensions", "aside", "code", "tabs", "math", "mermaid", "graphviz", "charts"], ["links: true", "broken-links: ignore", "images"])
         "markdown.aside" => (["tag", "class", "kinds", "titles"], ["icons", "titles-from"])
         "markdown.code" => (["class-prefix"], ["passthrough"])

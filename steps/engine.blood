@@ -150,7 +150,7 @@ pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Fs, std.sys
         drafts: opts.drafts,
         quiet: opts.quiet,
         verbose: opts.verbose,
-        parallelism: opts.parallelism,
+        parallelism: max_workers(opts, loaded.site),
         disk_files: move disk_files,
         includes: move includes,
         parsed_includes: move parsed_includes,

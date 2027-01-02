@@ -7,7 +7,7 @@ Bouze is designed to saturate every available CPU core cleanly while keeping mem
 
 ## Controlling parallelism
 
-By default (`-p 0`), Bouze queries `std.tasks.Tasks.width()` from Blood's runtime work-stealing thread pool (`std.tasks.PoolTasks`) and scales automatically to the machine's CPU count. Override it with `-p` / `--parallelism`:
+By default, Bouze queries `std.tasks.Tasks.width()` from Blood's runtime work-stealing thread pool (`std.tasks.PoolTasks`) and scales automatically to the machine's CPU count. Set another number for a site with `site.parallelism` in `bouze.yml`, or for one build with `-p` / `--parallelism`, which wins:
 
 ```bash
 # Use all available CPU cores (default)

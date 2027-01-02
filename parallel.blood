@@ -1,5 +1,10 @@
 namespace bouze
 
+/// Largest number of workers: `-p`, or else `site.parallelism`. `0` is the number of processors.
+pub fn max_workers(opts: BuildOptions, site: SiteOptions) -> u64 {
+    if opts.parallelism > 0 { opts.parallelism } else { site.parallelism }
+}
+
 /// Compute worker count honoring `-p` (`parallelism == 0` -> auto CPU count) while avoiding thread pool
 /// overhead for very small file batches.
 pub fn effective_workers(parallelism: u64, item_count: u64, min_per_worker: u64) -> u64 needs { std.tasks.Tasks } {
@@ -78,5 +83,22 @@ test "parallel chunk and worker range math covers every index once" {
         for i in 0..200u64 {
             assert nums[i] == i * 2u64 + 1u64
         }
+    }
+}
+
+test "site.parallelism sets the number of workers, and -p wins" {
+    for (yml, option, expected) in [
+        ("site: { sitemap: false }", 0u64, 0u64),
+        ("site: { parallelism: 4 }", 0u64, 4u64),
+        ("site: { parallelism: 4 }", 2u64, 2u64),
+        ("", 2u64, 2u64),
+    ] {
+        let opts = BuildOptions.default()
+        opts.parallelism = option
+        assert max_workers(opts, load_workflow_yaml(yml, "bouze.yml")?.site) == expected
+    }
+    for value in ["0", "-1", "1.5", "'4'", "many", "", "[4]"] {
+        let r = try { load_workflow_yaml("site:\n  parallelism: $value\n", "bouze.yml")? }
+        assert r is .Err(e) && e.msg == "bouze.yml: 'parallelism' in 'site' must be a positive integer"
     }
 }

@@ -27,7 +27,7 @@ bouze docs
 | `-s`, `--source <dir>` | `.` | Source directory containing `_content/`, `_data/`, `_includes/`, and optional `bouze.yml`. |
 | `-o`, `--output <dir>` | `_site` | Output directory. Overrides `site.output` in `bouze.yml`. |
 | `-w`, `--workflow <file>` | `<source>/bouze.yml` | Explicit path to a workflow YAML file. When omitted, Bouze looks for `<source>/bouze.yml` and falls back to `<source>/douze.yml`. |
-| `-p`, `--parallelism <n>` | CPU count | Maximum number of parallel worker threads (`>= 1`). |
+| `-p`, `--parallelism <n>` | `site.parallelism`, else CPU count | Maximum number of parallel worker threads (`>= 1`). |
 | `--date <date>` | Current time | Override the build clock (ISO-8601 date or timestamp) used for future-dated post filtering and `"now"`/`"today"` date filters. |
 | `--drafts` | `false` (`true` for `serve`) | Include pages with `draft: true` or a future `date:`. |
 | `--no-drafts` | `false` | Exclude drafts and future-dated pages even during `bouze serve`. |

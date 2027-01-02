@@ -242,6 +242,7 @@ The message about an unknown name gives the nearest correct name. If no name is 
 | `unknown key '<key>' in 'site'` | Unrecognized key under `site:` (also checked for `markdown:`, `markdown.aside:`, `markdown.tabs:`, `markdown.math:`, and `markdown.code:`). |
 | `unknown Markdown extension '<name>' in 'markdown'` | `extensions` has a name that is not a Markdown extension. |
 | `'mermaid' must be true or false` | Non-boolean value for `mermaid`, `graphviz`, or `charts`. |
+| `'parallelism' in 'site' must be a positive integer` | `parallelism` is zero, negative, or not a whole number. |
 | `invalid step name '<name>'` | Step name does not match `[a-z][a-z0-9-]*` or exceeds 64 characters. |
 | `duplicate step name '<name>'` | Two steps share the same name. |
 | `step '<name>' must specify 'uses' or 'run'` | Step definition omits `uses`. |
