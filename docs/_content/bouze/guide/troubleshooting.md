@@ -56,6 +56,10 @@ Your `frontmatter` step has `require: [title]`, and the named file has no `title
 
 Every non-empty data file consumed by `uses: data` with `scope: folder` must have a YAML/JSON/TOML object at its root (not a list). Put list-shaped data files (such as `.csv` or `_data/redirects.yml`) in `_data/` with `scope: site` instead, or exclude them from `folder-data.inputs`.
 
+### `write: output '<path>' is produced by both '<file>' and '<file>'`
+
+Two files have the same output path, for example `README.md` and `index.md` in one folder, or two pages with the same `permalink`. Rename one of the files, or set its `permalink`. `permalink: false` removes the page from the site.
+
 ### Draft or future post is missing from `bouze build`
 
 Pages with `draft: true` or a `date:` later than the build clock are dropped during `bouze build` unless you pass `--drafts` (or set `future: true` for future-dated pages). `bouze serve` includes drafts by default.

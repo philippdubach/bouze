@@ -163,6 +163,13 @@ test "an error or a warning shows the step, the file, and the line" {
             ([("_content/p.md", "---\ntitle: a {% nothing %}\nlist: [1, 2]\npagination: { data: list, size: 1 }\n---\n")], "paginate: /_content/p.md: line 1, col 3 of 'title': unknown Liquid tag 'nothing'"),
             ([("_content/p.md", "---\nlist: [1, 2]\npagination: { data: list, size: 1 }\n---\n{% if pagination.pageNumber == 1 %}{% error 'boom' %}{% endif %}")], "liquid: /_content/p.md(5,36): boom"),
             ([("_content/p.md", "---\nlist: [1, 2]\npagination: { data: list, size: 0 }\n---\n")], "paginate: /_content/p.md: 'pagination.size' must be a positive integer"),
+            // Two files with one output path
+            ([("_content/a/README.md", "1"), ("_content/a/index.md", "2")], "write: output '/a/index.html' is produced by both '/_content/a/README.md' and '/_content/a/index.md'"),
+            ([("_content/a b.md", "1"), ("_content/c.md", "---\npermalink: /a b/\n---\n2")], "write: output '/a b/index.html' is produced by both '/_content/a b.md' and '/_content/c.md'"),
+            ([("bouze.yml", "steps:\n  pages: { inputs: '_content/**', uses: permalink }\n  find: { needs: pages, uses: minisearch }\n  write: { needs: [pages, find], uses: write }\n"), ("_content/search/search.css", "1")], "write: output '/search/search.css' is produced by both '/_content/search/search.css' and step 'find'"),
+            ([("bouze.yml", "steps:\n  pages: { inputs: '_content/**', uses: frontmatter }\n  text: { needs: pages, uses: liquid }\n  write: { needs: [pages, text], uses: write }\n"), ("_content/p.html", "{{ 1 }}")], "write: output '/_content/p.html' is produced two times by '/_content/p.html', with different contents"),
+            ([("_content/t.html", "---\nlist: [1, 2, 3]\npagination: { data: list, size: 1 }\npermalink: '/{{ pagination.pageNumber | at_least: 1 }}/'\n---\n{{ pagination.pageNumber }}")], "write: output '/1/index.html' is produced two times by '/_content/t.html', with different contents"),
+            ([("_content/a/README.md", "1"), ("_content/a/index.md", "1")], ""),
         ]
         for i in 0..cases.len() {
             let opts = BuildOptions.default()

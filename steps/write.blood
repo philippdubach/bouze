@@ -24,7 +24,11 @@ pub fn run_write_step(
                 dedup[idx].text == f.text
             }
             if !same {
-                fail err("write: conflicting files write to the same output path '${f.path}'")
+                let (first, second) = (origin(dedup[idx]), origin(f))
+                if first == second {
+                    fail err("write: output '${f.path}' is produced two times by $first, with different contents")
+                }
+                fail err("write: output '${f.path}' is produced by both $first and $second")
             }
         } else {
             let idx = dedup.len()
@@ -177,6 +181,11 @@ pub fn run_write_step(
     }
 
     (StepResult.files_only(move dedup), written)
+}
+
+/// The source file, or the step that created the file.
+priv fn origin(f: VirtualFile) -> str {
+    if f.source_path.is_empty() { "step '${f.created_by}'" } else { "'${f.source_path}'" }
 }
 
 priv fn write_file_bytes_fast(path: str, data: [u8]) needs { std.sys.Fs } fails { BouzeError } {

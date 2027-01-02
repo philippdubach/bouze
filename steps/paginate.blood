@@ -296,6 +296,7 @@ priv fn build_paginated_pages(
         outputs.push(VirtualFile {
             path: p.clone(),
             source_path: file.source_path.clone(),
+            created_by: file.created_by.clone(),
             is_binary: file.is_binary,
             text: file.text.clone(),
             bytes: file.bytes.clone(),

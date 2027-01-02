@@ -499,6 +499,12 @@ pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Fs, std.sys
 
         // Propagate step's outputs & scopes ONLY if at least one downstream step depends on them
         if remaining_consumers[step_idx] > 0u64 {
+            // `write` names this step if the path of a file without a source is also the path of another file
+            for i in 0..res.files.len() {
+                if res.files[i].source_path.is_empty() && res.files[i].created_by.is_empty() {
+                    res.files[i].created_by = def.name.clone()
+                }
+            }
             step_files[step_idx] = move res.files
         }
         if remaining_scope_consumers[step_idx] > 0u64 {

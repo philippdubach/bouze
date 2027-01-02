@@ -4,6 +4,8 @@ namespace bouze
 pub struct VirtualFile {
     pub path: str,
     pub source_path: str,
+    /// Name of the step that created the file. Empty if the file has a source.
+    pub created_by: str,
     pub is_binary: bool,
     pub text: str,
     pub bytes: Vec<u8>,
@@ -19,6 +21,7 @@ pub fn VirtualFile.from_text(path: str, source_path: str, text: str, move meta: 
     VirtualFile {
         path: vpath_file(path),
         source_path: source_path.clone(),
+        created_by: "",
         is_binary: false,
         text: text.clone(),
         bytes: [],
@@ -35,6 +38,7 @@ pub fn VirtualFile.from_bytes(path: str, source_path: str, move bytes: Vec<u8>, 
     VirtualFile {
         path: vpath_file(path),
         source_path: source_path.clone(),
+        created_by: "",
         is_binary: true,
         text: "",
         bytes: move bytes,

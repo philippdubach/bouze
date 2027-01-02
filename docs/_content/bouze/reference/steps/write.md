@@ -17,7 +17,7 @@ Every file that reached `write` — rendered HTML pages, generated sitemaps, sea
 ## What it does
 
 1. **Optional filtering** — if `match` is specified on the step, only matching files are written.
-2. **Path deduplication** — deduplicates incoming files by virtual output path (if two upstream branches emit the same path, the last entry wins).
+2. **Path deduplication** — writes two equal files with the same output path one time. Two different files with the same output path stop the build.
 3. **Directory creation** — creates the output root and unique ancestor directories first, then creates remaining leaf directories (in parallel when there are multiple subtrees) to avoid parent directory lock contention.
 4. **Parallel file writes** — writes text and binary files across worker threads (`std.tasks.run_workers`) using direct file descriptor writes (`std.sys.Fs.open` + `write_all`).
 
@@ -28,10 +28,18 @@ None. Use the CLI flag `-o` / `--output` or `site.output` in `bouze.yml` to chan
 ## Errors
 
 ```text
+error: write: output '/a/index.html' is produced by both '/_content/a/README.md' and '/_content/a/index.md'
+error: write: output '/search/search.css' is produced by both '/_content/search/search.css' and step 'search'
+error: write: output '/a/index.html' is produced two times by '/_content/a.md', with different contents
 error: write: cannot create directory '/path/to/_site': ...
 error: write: cannot open '/path/to/_site/index.html': ...
 error: write: cannot write '/path/to/_site/index.html': ...
 ```
+
+One source file can produce an output two times for these reasons:
+
+- `write` gets the file from two steps in `needs`, and one of these steps changed the file.
+- Two pages of a [pagination](paginate.md) have the same `permalink`.
 
 ## Example
 
