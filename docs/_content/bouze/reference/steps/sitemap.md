@@ -89,6 +89,10 @@ A `url` is a path, such as `/app/`, or a complete address, such as `https://exam
 
 If the site uses other data with the name `sitemap`, rename that file. Bouze reads each text of a list as an address. Data that is not a list of addresses stops the build.
 
+### Large sites
+
+A sitemap can have no more than 50,000 addresses and 50 MB. For a larger site, the step writes the files `sitemap-1.xml`, `sitemap-2.xml`, and so on. `sitemap.xml` is then the index of these files. The address in `robots.txt` stays the same.
+
 ## Options
 
 | Option | Type | Default | Meaning |
