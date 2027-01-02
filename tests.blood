@@ -1006,6 +1006,7 @@ test "an address that ends with a slash is a folder, also when its name contains
         let cases = [
             ("/docs/v1.2/", "/docs/v1.2/index.md", "/docs/v1.2/index.html"),
             ("/docs/{{ version }}/", "/docs/3.0-beta/index.md", "/docs/3.0-beta/index.html"),
+            ("/docs/v1.2", "/docs/v1.2", "/docs/v1.2"),
             ("/guide/start", "/guide/start/index.md", "/guide/start/index.html"),
             ("/404.html", "/404.md", "/404.html"),
             ("/feed.xml", "/feed.xml", "/feed.xml"),
