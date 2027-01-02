@@ -1,0 +1,450 @@
+namespace bouze
+
+/// The rows of a test table. A row is a Markdown text, ` => `, and the result. In the table, `¶` is a line end, `→` is a tab, and
+/// `␍` is a carriage return. A line that starts with `-- ` is a title.
+fn md_rows(table: str) -> Vec<(str, str)> {
+    let rows: Vec<(str, str)> = []
+    for line in table.split("\n") {
+        if line.is_empty() || line.starts_with("-- ") { continue }
+        let parts = line.replace("␍", "\r").replace("¶", "\n").replace("→", "\t").split(" => ")
+        assert parts.len() == 2
+        rows.push((parts[0].clone(), parts[1].clone()))
+    }
+    rows
+}
+
+/// The blocks of a Markdown text with their first lines, for example `quote 0 (p 0 'a\nb')`. The link definitions are at the end.
+fn md_outline(src: str) -> str {
+    let doc = parse_md_blocks(src)
+    let out = md_outline_blocks(doc, doc.blocks[0].first)
+    let links = doc.links.entries()
+    links.sort_by_key { e => e.0.clone() }
+    for (name, target) in links {
+        let title = if target.title is .Some(t) { " '${md_part(doc.decoded, t)}'" } else { "" }
+        out.push(" [$name]: ${md_part(doc.decoded, target.url)}$title")
+    }
+    out.trim()
+}
+
+fn md_part(text: Vec<u8>, span: MdSpan) -> str { std.text.from_utf8_lossy(span.of(text.view_of())) }
+
+fn md_outline_blocks(doc: MdDoc, first: u64) -> str {
+    let parts: Vec<str> = []
+    let id = first
+    while id != 0 {
+        let b = doc.blocks[id]
+        let text = " '${md_part(doc.text, b.text)}'"
+        let (name, content): (str, str) = match b.kind {
+            .Page => ("page", "")
+            .Quote => ("quote", "")
+            .List { ordered, start, tight } => ("${if tight { "" } else { "loose " }}${if ordered { "ol $start" } else { "ul" }}", "")
+            .Item { task: .None } => ("li", "")
+            .Item { task: .Open } => ("li [ ]", "")
+            .Item { task: .Done } => ("li [x]", "")
+            .Paragraph => ("p", text)
+            .Heading { level } => ("h$level", text)
+            .Rule => ("hr", "")
+            .Code { info } => ("code '${md_part(doc.text, info)}'", text)
+            .Html => ("html", text)
+            .Table { rows, .. } => {
+                let cells = ""
+                for row in rows.start..rows.end {
+                    cells.push(" |")
+                    for cell in doc.rows[row].start..doc.rows[row].end { cells.push("${md_part(doc.text, doc.cells[cell])}|") }
+                }
+                ("table", cells)
+            }
+        }
+        let inner = if b.first == 0 { "" } else { " (${md_outline_blocks(doc, b.first)})" }
+        parts.push("$name ${b.line}$content$inner")
+        id = b.next
+    }
+    std.text.join(parts, ", ")
+}
+
+test "the blocks of a Markdown text" {
+    let table = r##"
+-- Paragraphs, and the three line ends
+¶ ¶→¶ => 
+a␍¶b␍c¶¶¶ d ¶     e => p 0 'a¶b¶c', p 5 'd ¶e'
+```␍¶ => code '' 0 ''
+a␍ => p 0 'a'
+
+-- Headings
+# a¶## b ##¶###### c #d¶####### e¶#f => h1 0 'a', h2 1 'b', h6 2 'c #d', p 3 '####### e¶#f'
+#¶## ##¶#→a#¶# b \# => h1 0 '', h2 1 '', h1 2 'a#', h1 3 'b \#'
+a¶ # b¶c¶    # d => p 0 'a', h1 1 'b', p 2 'c¶# d'
+a¶ b¶===¶c¶---  ¶d¶== = => h1 0 'a¶b', h2 3 'c', p 5 'd¶== ='
+===¶a¶= => h1 0 '===¶a'
+> a¶===¶¶> b¶--- => quote 0 (p 0 'a¶==='), quote 3 (p 3 'b'), hr 4
+- a¶  ===¶- b¶=== => ul 0 (li 0 (h1 0 'a'), li 2 (p 2 'b¶==='))
+
+-- Rules
+***¶ _ _→_¶--¶-- - => hr 0, hr 1, p 2 '--', hr 3
+a¶***¶b¶* *¶- - - c => p 0 'a', hr 1, p 2 'b', ul 3 (li 3 (ul 3 (li 3))), ul 4 (li 4 (ul 4 (li 4 (ul 4 (li 4 (p 4 'c'))))))
+- a¶---¶- * * * => ul 0 (li 0 (p 0 'a')), hr 1, ul 2 (li 2 (hr 2))
+
+-- Code between fences
+```js a¶x¶¶ ````  ¶y => code 'js a' 0 'x¶¶', p 4 'y'
+~~~~ `a`~¶~~~¶```¶~~~~ => code '`a`~' 0 '~~~¶```¶'
+``` a`b¶``` => p 0 '``` a`b', code '' 1 ''
+  ```¶ a¶   b¶→ c¶    ```¶  ``` => code '' 0 'a¶ b¶   c¶  ```¶'
+``¶a¶```¶b¶``` c¶```d => p 0 '``¶a', code '' 2 'b¶``` c¶```d¶'
+> ```¶> a¶b¶> ``` => quote 0 (code '' 0 'a¶'), p 2 'b', quote 3 (code '' 3 '')
+- ```¶  a¶¶  b¶ c => ul 0 (li 0 (code '' 0 'a¶¶b¶')), p 4 'c'
+a¶```¶```¶b => p 0 'a', code '' 1 '', p 3 'b'
+```¶¶¶```¶``` => code '' 0 '¶¶', code '' 4 ''
+   ```¶→a¶b => code '' 0 ' a¶b¶'
+
+-- Code after four spaces
+    a¶¶      b ¶  ¶¶c => code '' 0 'a¶¶  b ¶', p 5 'c'
+→a¶  →b¶     ¶ => code '' 0 'a¶b¶'
+a¶    b¶¶    c¶   d => p 0 'a¶b', code '' 3 'c¶', p 4 'd'
+> →a¶>→→b¶>     c => quote 0 (p 0 'a¶b¶c')
+- a¶¶      b¶¶→  c¶¶    d => loose ul 0 (li 0 (p 0 'a', code '' 2 'b¶¶c¶', p 6 'd'))
+>      a => quote 0 (code '' 0 ' a¶')
+
+-- HTML blocks: each of the seven rules
+<pre>¶¶*a*</b></PRE> b¶c => html 0 '<pre>¶¶*a*</b></PRE> b¶', p 3 'c'
+<!-- a¶¶--> b¶c => html 0 '<!-- a¶¶--> b¶', p 3 'c'
+<?a¶¶?>¶b => html 0 '<?a¶¶?>¶', p 3 'b'
+<!A¶¶>¶b => html 0 '<!A¶¶>¶', p 3 'b'
+<![CDATA[¶¶]]>¶b => html 0 '<![CDATA[¶¶]]>¶', p 3 'b'
+a¶</DIV¶a¶¶b => p 0 'a', html 1 '</DIV¶a¶', p 4 'b'
+<h1/>¶<br/>¶¶<hr>a => html 0 '<h1/>¶<br/>¶', html 3 '<hr>a¶'
+<b c='d'>¶*a*¶¶b¶<b>¶¶<b>a => html 0 '<b c='d'>¶*a*¶', p 3 'b¶<b>', p 6 '<b>a'
+</pre>¶a¶¶<pre/>¶a¶¶<prea>a => html 0 '</pre>¶a¶', p 3 '<pre/>¶a', p 6 '<prea>a'
+<script>a</script>¶b¶<!-->¶c¶<!-> => html 0 '<script>a</script>¶', p 1 'b', html 2 '<!-->¶', p 3 'c¶<!->'
+<style>¶¶a</STYLE>¶b¶<textarea>¶¶a</textarea>¶b => html 0 '<style>¶¶a</STYLE>¶', p 3 'b', html 4 '<textarea>¶¶a</textarea>¶', p 7 'b'
+<?a>¶b?>¶c => html 0 '<?a>¶b?>¶', p 2 'c'
+> <!--¶a¶¶- <div>¶¶- b¶¶  <p>¶¶¶  c => quote 0 (html 0 '<!--¶'), p 1 'a', loose ul 3 (li 3 (html 3 '<div>¶'), li 5 (p 5 'b', html 7 '<p>¶', p 10 'c'))
+<¶<1>¶</¶<!¶<!1> => p 0 '<¶<1>¶</¶<!¶<!1>'
+   <p>¶     a¶    <p> => html 0 '   <p>¶     a¶    <p>¶'
+a¶    <p>¶   <p> => p 0 'a¶<p>', html 2 '   <p>¶'
+
+-- Quotes. A paragraph goes on without the mark
+> a¶b¶>c¶¶> d¶>¶>  e¶>¶f => quote 0 (p 0 'a¶b¶c'), quote 4 (p 4 'd', p 6 'e'), p 8 'f'
+>¶>¶> a¶> => quote 0 (p 2 'a')
+> > a¶> b¶c¶>¶> d => quote 0 (quote 0 (p 0 'a¶b¶c'), p 4 'd')
+> # a¶b¶> - c¶d¶>     e => quote 0 (h1 0 'a'), p 1 'b', quote 2 (ul 2 (li 2 (p 2 'c¶d¶e')))
+   > a¶    > b¶¶    > c => quote 0 (p 0 'a¶> b'), code '' 3 '> c¶'
+> a¶- b¶> c => quote 0 (p 0 'a'), ul 1 (li 1 (p 1 'b')), quote 2 (p 2 'c')
+
+-- Lists: a different mark starts a new list
+- a¶- b¶* c¶+ d¶+→e => ul 0 (li 0 (p 0 'a'), li 1 (p 1 'b')), ul 2 (li 2 (p 2 'c')), ul 3 (li 3 (p 3 'd'), li 4 (p 4 'e'))
+1. a¶3. b¶3) c¶4) d => ol 1 0 (li 0 (p 0 'a'), li 1 (p 1 'b')), ol 3 2 (li 2 (p 2 'c'), li 3 (p 3 'd'))
+007. a¶123456789) b¶1234567890. c¶-1. d¶1.e¶-f => ol 7 0 (li 0 (p 0 'a')), ol 123456789 1 (li 1 (p 1 'b¶1234567890. c¶-1. d¶1.e¶-f'))
+
+-- Lists after a paragraph
+a¶- b¶c¶1. d => p 0 'a', ul 1 (li 1 (p 1 'b¶c')), ol 1 3 (li 3 (p 3 'd'))
+a¶2. b¶14) c => p 0 'a¶2. b¶14) c'
+a¶*¶+ ¶b¶- => h2 0 'a¶*¶+ ¶b'
+a¶¶2. b¶¶-¶¶* => p 0 'a', ol 2 2 (li 2 (p 2 'b')), ul 4 (li 4), ul 6 (li 6)
+
+-- Items: the indentation of their blocks
+- a¶¶  b¶ c¶¶ d => loose ul 0 (li 0 (p 0 'a', p 2 'b¶c')), p 5 'd'
+-    a¶¶     b¶¶    c => loose ul 0 (li 0 (p 0 'a', p 2 'b')), code '' 4 'c¶'
+-     a¶¶  b¶1.      c => loose ul 0 (li 0 (code '' 0 'a¶', p 2 'b')), ol 1 3 (li 3 (code '' 3 ' c¶'))
+-¶  a¶-¶¶  b => ul 0 (li 0 (p 1 'a'), li 2), p 4 'b'
+10) a¶¶    b¶¶   c => loose ol 10 0 (li 0 (p 0 'a', p 2 'b')), p 4 'c'
+ - a¶  - b¶   - c¶    - d => ul 0 (li 0 (p 0 'a'), li 1 (p 1 'b'), li 2 (p 2 'c¶- d'))
+- a¶ - b¶  - c¶   - d¶    - e => ul 0 (li 0 (p 0 'a'), li 1 (p 1 'b'), li 2 (p 2 'c'), li 3 (p 3 'd¶- e'))
+- - a¶  - b¶    1. c¶- > d¶  > - e¶¶      f => loose ul 0 (li 0 (ul 0 (li 0 (p 0 'a'), li 1 (p 1 'b', ol 1 2 (li 2 (p 2 'c'))))), li 3 (quote 3 (p 3 'd', ul 4 (li 4 (p 4 'e'))), code '' 6 'f¶'))
+-→a¶¶→b¶¶  c¶-→→d => loose ul 0 (li 0 (p 0 'a', p 2 'b')), p 4 'c', ul 5 (li 5 (code '' 5 '  d¶'))
+-¶   a¶¶  b¶-   ¶  c => loose ul 0 (li 0 (p 1 'a', p 3 'b'), li 4 (p 5 'c'))
+-→a¶¶    b => loose ul 0 (li 0 (p 0 'a', p 2 'b'))
+ -→a¶¶    b => loose ul 0 (li 0 (p 0 'a', p 2 'b'))
+
+-- Empty lines make a list loose, but not in a quote or in code
+- a¶¶- b¶- c => loose ul 0 (li 0 (p 0 'a'), li 2 (p 2 'b'), li 3 (p 3 'c'))
+- a¶- b¶¶  c¶¶d => loose ul 0 (li 0 (p 0 'a'), li 1 (p 1 'b', p 3 'c')), p 5 'd'
+- a¶  - b¶¶    c¶- d => ul 0 (li 0 (p 0 'a', loose ul 1 (li 1 (p 1 'b', p 3 'c'))), li 4 (p 4 'd'))
+- a¶  - b¶¶  c => loose ul 0 (li 0 (p 0 'a', ul 1 (li 1 (p 1 'b')), p 3 'c'))
+- a¶  > b¶  >¶  > c¶- d => ul 0 (li 0 (p 0 'a', quote 1 (p 1 'b', p 3 'c')), li 4 (p 4 'd'))
+- a¶- ```¶¶¶  ```¶- b => ul 0 (li 0 (p 0 'a'), li 1 (code '' 1 '¶¶'), li 5 (p 5 'b'))
+- a¶¶¶<b>¶- c => ul 0 (li 0 (p 0 'a')), html 3 '<b>¶- c¶'
+- a¶- <p>¶¶- b => loose ul 0 (li 0 (p 0 'a'), li 1 (html 1 '<p>¶'), li 3 (p 3 'b'))
+-¶¶- a => loose ul 0 (li 0, li 2 (p 2 'a'))
+-¶- a¶- b => ul 0 (li 0, li 1 (p 1 'a'), li 2 (p 2 'b'))
+- a¶  -¶¶- b => loose ul 0 (li 0 (h2 0 'a'), li 3 (p 3 'b'))
+- a¶  ***¶¶- b¶¶<!-- -->¶¶- c => loose ul 0 (li 0 (p 0 'a', hr 1), li 3 (p 3 'b')), html 5 '<!-- -->¶', ul 7 (li 7 (p 7 'c'))
+1. a¶¶¶¶2. b¶¶¶¶   c => loose ol 1 0 (li 0 (p 0 'a'), li 4 (p 4 'b', p 8 'c'))
+
+-- Checkboxes
+- [ ] a¶- [x] b¶- [X]→c¶¶  [ ] d¶- [y] e¶- [x]f¶- [x]¶- [ ]  ¶- # [x] g => loose ul 0 (li [ ] 0 (p 0 'a'), li [x] 1 (p 1 'b'), li [x] 2 (p 2 'c', p 4 '[ ] d'), li 5 (p 5 '[y] e'), li 6 (p 6 '[x]f'), li 7 (p 7 '[x]'), li 8 (p 8 '[ ]'), li 9 (h1 9 '[x] g'))
+1. [ ] a¶   > [x] b¶¶[x] c => ol 1 0 (li [ ] 0 (p 0 'a', quote 1 (p 1 '[x] b'))), p 3 '[x] c'
+- [x] [a]: /b¶- [a]: /b¶  [x] c => ul 0 (li [x] 0 (p 0 '[a]: /b'), li [x] 1 (p 2 'c')) [a]: /b
+
+-- Tables
+a | b¶- | -¶1 | 2¶¶c => table 0 |a|b| |1|2|, p 4 'c'
+x¶| a | b |¶|---|:-:|¶| 1 |¶2¶1 | 2 | 3¶> c => p 0 'x', table 1 |a|b| |1| |2| |1|2|3|, quote 6 (p 6 'c')
+|a|¶|-|¶¶|a¶|-¶¶a|¶-| => table 0 |a|, table 3 |a|, table 6 |a|
+| a \| b | `c|d` | ``e|`` | \`f|g` |¶|-|-|-|-|-|¶| \\\|a | `a\|b` | \ => table 0 |a | b|`c|d`|``e|``|\`f|g`| |\\|a|`a|b`|\|
+a¶|---| => p 0 'a¶|---|'
+a | b¶--- => h2 0 'a | b'
+| a |¶--- => table 0 |a|
+| a | b |¶|---| => p 0 '| a | b |¶|---|'
+| a |¶|---|---| => p 0 '| a |¶|---|---|'
+| a |¶| -a |¶¶| a |¶| : |¶¶| a |¶|  | => p 0 '| a |¶| -a |', p 3 '| a |¶| : |', p 6 '| a |¶|  |'
+| a |¶:--¶- b => table 0 |a|, ul 2 (li 2 (p 2 'b'))
+| a |¶-¶-¶¶| b |¶    |-| => table 0 |a|, ul 2 (li 2), p 4 '| b |¶|-|'
+- | a |¶  |---|¶  | b |¶¶  | c |¶| d | => loose ul 0 (li 0 (table 0 |a| |b|, p 4 '| c |¶| d |'))
+> | a |¶> |---|¶b => quote 0 (table 0 |a|), p 2 'b'
+| |¶|-|¶||¶| | | => table 0 || || |||
+a|b¶-|-¶# c¶a|b¶-|-¶    c => table 0 |a|b|, h1 2 'c', table 3 |a|b|, code '' 5 'c¶'
+[a]: /b¶| a |¶|---| => table 1 |a| [a]: /b
+| a |¶|---|¶| b |¶|---| => table 0 |a| |b| |---|
+| a\| |¶|-| => table 0 |a||
+`a\\|b` | c¶-|- => table 0 |`a\\|b`|c|
+
+-- Link definitions
+[a]: /b¶[c]:¶  </d e>¶  'f¶g'¶h¶[i]: /j => p 5 'h¶[i]: /j' [a]: /b [c]: /d e 'f¶g'
+[a]: /b 'c' d¶¶[a]: /b¶'c' d¶¶[e]: /f 'g¶¶[h]:¶¶[i]: <> => p 0 '[a]: /b 'c' d', p 3 ''c' d', p 5 '[e]: /f 'g', p 7 '[h]:' [a]: /b [i]:
+[ A¶  b ]: /c¶[a B]: /d¶[ß]: /e¶[\]]: /f => [\]]: /f [a b]: /c [ss]: /e
+[]: /a¶¶[ ]: /a¶¶[[a]: /b¶¶[a] : /b¶¶[c]: <d>(e)¶¶[f\]: /g => p 0 '[]: /a', p 2 '[ ]: /a', p 4 '[[a]: /b', p 6 '[a] : /b', p 8 '[c]: <d>(e)', p 10 '[f\]: /g'
+> [a]: /b¶- [c]: /d¶  # e¶¶[f]: /g¶===¶[h]: /i¶# j => quote 0, ul 1 (li 1 (h1 2 'e')), p 5 '===¶[h]: /i', h1 7 'j' [a]: /b [c]: /d [f]: /g
+- [a]: /b¶¶¶  c => ul 0 (li 0 (p 3 'c')) [a]: /b
+   [a]: /b¶  [c]: /d¶     [e]: /f => [a]: /b [c]: /d [e]: /f
+[a]: /b (c)¶[d]: /e "f\""¶[g]: /h\*&amp;¶¶[i]: /j(k¶[l]: /m(n)o) => p 4 '[i]: /j(k¶[l]: /m(n)o)' [a]: /b 'c' [d]: /e 'f"' [g]: /h*&
+- a¶¶  [b]: /c¶  # d => loose ul 0 (li 0 (p 0 'a', h1 3 'd')) [b]: /c
+- a¶¶  [b]: /c => ul 0 (li 0 (p 0 'a')) [b]: /c
+"##
+    for (source, outline) in md_rows(table) {
+        std.r#test.assert_eq_str(source, md_outline(source), outline)
+    }
+    assert md_outline("") == ""
+}
+
+test "the HTML of the text in a block" {
+    let table = r##"
+-- Emphasis
+*a* _b_ **c** __d__ ***e*** => <em>a</em> <em>b</em> <strong>c</strong> <strong>d</strong> <em><strong>e</strong></em>
+*a **b** c* __d _e_ f__ => <em>a <strong>b</strong> c</em> <strong>d <em>e</em> f</strong>
+a*b*c a_b_c a__b__c _a_b a_b_ _a_b_c_ => a<em>b</em>c a_b_c a__b__c <em>a_b a_b</em> <em>a_b_c</em>
+"_a_" (_b_) a*"b"* *(c)* a_"b"_ _(c)_ => &quot;<em>a</em>&quot; (<em>b</em>) a*&quot;b&quot;* <em>(c)</em> a_&quot;b&quot;_ <em>(c)</em>
+a * b * ** c** *d * e* => a * b * ** c** <em>d * e</em>
+*a **b* c** => <em>a <em><em>b</em> c</em></em>
+*a _b* c_ **d* => <em>a _b</em> c_ *<em>d</em>
+a¶*b¶c* *¶d* => a¶<em>b¶c</em> *¶d*
+a.*b* @*b* *a b_ c* ~a b__ c~ => a.<em>b</em> @<em>b</em> <em>a b_ c</em> <del>a b__ c</del>
+*a*b* **c **d** e** => <em>a</em>b* <strong>c d e</strong>
+
+-- One and three marks are not a pair if a run can start and end an element
+*a**b* **a*b** => <em>a**b</em> <strong>a*b</strong>
+*a**b**c* a**b***c* => <em>a<strong>b</strong>c</em> a<strong>b</strong><em>c</em>
+**a*b* c* => *<em>a<em>b</em> c</em>
+a***b***c ~d e_ f~ => a<em><strong>b</strong></em>c <del>d e_ f</del>
+a***b** c* *a***b** => a<em><strong>b</strong> c</em> <em>a</em><strong>b</strong>
+**a***b => <strong>a</strong>*b
+**a b___ c** => <strong>a b___ c</strong>
+**a b___ c**d => <strong>a b___ c</strong>d
+__a_b__ _c__d_ *****e**f*** => <strong>a_b</strong> <em>c__d</em> <em><strong>ef</strong></em>
+
+-- Deleted text
+~a~ ~~b~~ c~d~e ~~*f~~ g* => <del>a</del> <del>b</del> c<del>d</del>e <del>*f</del> g*
+a ~~~b~~~ ~~c~ d~~ ~e~~ ~ f~ ~g ~ => a ~~~b~~~ <del>c~ d</del> <del>e~~ ~ f</del> ~g ~
+
+-- Code
+`a` ``b`c`` `*d*` *e`*` `<f>` `[g](h)` `\` => <code>a</code> <code>b`c</code> <code>*d*</code> *e<code>*</code> <code>&lt;f&gt;</code> <code>[g](h)</code> <code>\</code>
+` a ` `  ` ` `` ` ` b` `c ` `¶d¶` `e¶f` => <code>a</code> <code>  </code> <code>``</code> <code> b</code> <code>c </code> <code>d</code> <code>e f</code>
+`a ``b` ```c`` `d => <code>a ``b</code> ```c`` `d
+``a `b` `c` => ``a <code>b</code> <code>c</code>
+` ¶` d => <code>  </code> d
+\`a` `b` ``c` `d``e => `a<code> </code>b<code> ``c</code> `d``e
+
+-- Escapes and character references
+\*a\* \\ \b \[c](d) \<e> \&amp; \`f` \ => *a* \ \b [c](d) &lt;e&gt; &amp;amp; `f` \
+&amp; &copy; &copy &nope; & &; a&lt;b => &amp; © &amp;copy &amp;nope; &amp; &amp;; a&lt;b
+&#65; &#x41; &#X42; &#; &#x; &#0; => A A B &amp;#; &amp;#x; �
+&#1a; &#1234567; &#12345678; &#x1000000; &*a* <*b* => &amp;#1a; � &amp;#12345678; &amp;#x1000000; &amp;<em>a</em> &lt;<em>b</em>
+a & => a &amp;
+a &# => a &amp;#
+a &#x => a &amp;#x
+a &#65 => a &amp;#65
+
+-- Links with an address
+[a](/b) [a]() [a](<>) [a](</b c>) [a](#b) [a](?b=c&d) => <a href="/b">a</a> <a href="">a</a> <a href="">a</a> <a href="/b%20c">a</a> <a href="#b">a</a> <a href="?b=c&amp;d">a</a>
+[a](/b "c") [a](/b 'c') [a](/b (c)) [a]( /b¶"c¶d" ) => <a href="/b" title="c">a</a> <a href="/b" title="c">a</a> <a href="/b" title="c">a</a> <a href="/b" title="c¶d">a</a>
+[a](/b"c") [a](/b "c\"&quot;\d") [a](b (c\(d)) [a](/b\)c\d&amp;) => <a href="/b%22c%22">a</a> <a href="/b" title="c&quot;&quot;\d">a</a> <a href="b" title="c(d">a</a> <a href="/b)c%5Cd&amp;">a</a>
+[a](/(b)c) [a](<b)c>) [a](<b\>c>) => <a href="/(b)c">a</a> <a href="b)c">a</a> <a href="b%3Ec">a</a>
+[a](/b c) [a](/b "c" d) [a](/b (c(d)) [a](/b 'c' "d") [a](/b 'c) => [a](/b c) [a](/b &quot;c&quot; d) [a](/b (c(d)) [a](/b 'c' &quot;d&quot;) [a](/b 'c)
+[a](/b(c) [a] (/b) [a](<b¶c>) [a](<b>c) [a](<b<c>) => [a](/b(c) [a] (/b) [a](<b¶c>) [a](<b>c) [a](&lt;b<c>)
+[a](b => [a](b
+[a](/b\ => [a](/b\
+[a](/b "c\ => [a](/b &quot;c\
+[a](/b\*) [a](/b "") [a](</b>"c") [a](/b\) => <a href="/b*">a</a> <a href="/b" title="">a</a> [a](</b>&quot;c&quot;) [a](/b)
+
+-- Links and images in one another
+[a [b](c) d](e) [f](g)[h](i) [j [k](l)](m) [n](o) => [a <a href="c">b</a> d](e) <a href="g">f</a><a href="i">h</a> [j <a href="l">k</a>](m) <a href="o">n</a>
+![a [b](c) d](e) [![f](g)](h) ![i ![j](k)](l) => <img src="e" alt="a b d" /> <a href="h"><img src="g" alt="f" /></a> <img src="l" alt="i j" />
+a](b) [c]d](e) [f\]g](h) [i[j]k](l) [[m]](n) [o`](p)` q](r) => a](b) [c]d](e) <a href="h">f]g</a> <a href="l">i[j]k</a> <a href="n">[m]</a> <a href="r">o<code>](p)</code> q</a>
+*[a*](b) [*c](d)* *[e](f)* [*g* **h](i)** => <em><a href="b">a*</a> <a href="d">*c</a></em> <em><a href="f">e</a></em> <a href="i"><em>g</em> **h</a>**
+!\[a](b) \![c](d) !![e](f) ![](g) ! [h](i) => ![a](b) !<a href="d">c</a> !<img src="f" alt="e" /> <img src="g" alt="" /> ! <a href="i">h</a>
+
+-- Links with a name
+[a][b] [b][] [b] [B] [ b ] ![b] ![c][b]¶¶[b]: /x 'y' => <a href="/x" title="y">a</a> <a href="/x" title="y">b</a> <a href="/x" title="y">b</a> <a href="/x" title="y">B</a> <a href="/x" title="y"> b </a> <img src="/x" alt="b" title="y" /> <img src="/x" alt="c" title="y" />
+[b](d e) [b]: [b] [] [b][ ] [b]\(c)¶¶[b]: /x => <a href="/x">b</a>(d e) <a href="/x">b</a>: <a href="/x">b</a> [] <a href="/x">b</a>[ ] <a href="/x">b</a>(c)
+[a][c] [b][c] [c][b] [a][] [a]¶¶[b]: /x => [a][c] [b][c] <a href="/x">c</a> [a][] [a]
+[d [b] e][b] [[b]] [a[b]¶¶[b]: /x => [d <a href="/x">b</a> e]<a href="/x">b</a> [<a href="/x">b</a>] [a<a href="/x">b</a>
+[a¶b] [A  B] [c][a b] [a\*b] [*c*]¶¶[a b]: /x¶[a\*b]: /y¶[*c*]: /z => <a href="/x">a¶b</a> <a href="/x">A  B</a> <a href="/x">c</a> <a href="/y">a*b</a> <a href="/z"><em>c</em></a>
+[a→b] [c\]d]¶¶[a b]:/x →¶[c\]d]: /y 'z'  => <a href="/x">a→b</a> <a href="/y" title="z">c]d</a>
+[b][]¶¶[b][¶¶[b]¶¶[b]: /x => <p><a href="/x">b</a></p>¶<p><a href="/x">b</a>[</p>¶<p><a href="/x">b</a></p>¶
+[a][b\¶¶[a]: /x => <a href="/x">a</a>[b\
+
+-- Addresses between `<` and `>`
+<https://a.io/b?c="d"&e> <a+b-c.d:e> <MAILTO:a> <ab:\*&amp;> => <a href="https://a.io/b?c=%22d%22&amp;e">https://a.io/b?c=&quot;d&quot;&amp;e</a> <a href="a+b-c.d:e">a+b-c.d:e</a> <a href="MAILTO:a">MAILTO:a</a> <a href="ab:%5C*&amp;">ab:\*&amp;</a>
+<a:b> <ab:c d> <1a:b> <ab:c<d> [<ab:c>](d) => &lt;a:b&gt; &lt;ab:c d&gt; &lt;1a:b&gt; &lt;ab:c<d> <a href="d">ab:c</a>
+<me@a.io> <m.e+a_b@a-b.c-d> <me@a> => <a href="mailto:me@a.io">me@a.io</a> <a href="mailto:m.e+a_b@a-b.c-d">m.e+a_b@a-b.c-d</a> <a href="mailto:me@a">me@a</a>
+<@a> <me@> <me@-a> <me@a-> <me@a..b> <me@a_b> <m(e@a> <me@a b> => &lt;@a&gt; &lt;me@&gt; &lt;me@-a&gt; &lt;me@a-&gt; &lt;me@a..b&gt; &lt;me@a_b&gt; &lt;m(e@a&gt; &lt;me@a b&gt;
+<(@a> <cccccccccccccccccccccccccccccccc:b> <ccccccccccccccccccccccccccccccccc:b> <a@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb> <a@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb> => &lt;(@a&gt; <a href="cccccccccccccccccccccccccccccccc:b">cccccccccccccccccccccccccccccccc:b</a> &lt;ccccccccccccccccccccccccccccccccc:b&gt; <a href="mailto:a@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb">a@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</a> &lt;a@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&gt;
+
+-- Addresses without `<` and `>`
+https://a.io http://a.io/b ftp://a.io?c HTTPS://A.IO http://a.io:80 www.a.io/b => <a href="https://a.io">https://a.io</a> <a href="http://a.io/b">http://a.io/b</a> <a href="ftp://a.io?c">ftp://a.io?c</a> <a href="HTTPS://A.IO">HTTPS://A.IO</a> <a href="http://a.io:80">http://a.io:80</a> <a href="http://www.a.io/b">www.a.io/b</a>
+https://a.io. http://a.io/b, (http://a.io/c) http://a.io/(d) http://a.io/e)) http://a.io?! => <a href="https://a.io">https://a.io</a>. <a href="http://a.io/b">http://a.io/b</a>, (<a href="http://a.io/c">http://a.io/c</a>) <a href="http://a.io/(d)">http://a.io/(d)</a> <a href="http://a.io/e">http://a.io/e</a>)) <a href="http://a.io">http://a.io</a>?!
+http://a.io/(b))) http://a.io: http://a.io/&-; <http://a.io b> <www.a.io b> => <a href="http://a.io/(b)">http://a.io/(b)</a>)) <a href="http://a.io">http://a.io</a>: <a href="http://a.io/&amp;-;">http://a.io/&amp;-;</a> &lt;<a href="http://a.io">http://a.io</a> b&gt; &lt;www.a.io b&gt;
+*https://a.io* _www.a.io_ ~http://a.io~ (www.a.io) => <em><a href="https://a.io">https://a.io</a></em> <em><a href="http://www.a.io">www.a.io</a></em> <del><a href="http://a.io">http://a.io</a></del> (<a href="http://www.a.io">www.a.io</a>)
+"https://a.io" 'http://a.io' "www.a.io" <b>http://a.io</b> => &quot;<a href="https://a.io">https://a.io</a>&quot; '<a href="http://a.io">http://a.io</a>' &quot;www.a.io&quot; <b>http://a.io</b>
+ahttps://a.io xhttp://a.io wwww.a.io x.www.a.io www.a => ahttps://a.io xhttp://a.io wwww.a.io x.www.a.io www.a
+xwww.a.io https://a._ https://a.io_ => xwww.a.io https://a._ <a href="https://a.io">https://a.io</a>_
+https://a.io. => <a href="https://a.io">https://a.io</a>.
+https:// https://. https:///a www..a.io www.a. http://a.io..b => https:// https://. https:///a www..a.io www.a. <a href="http://a.io..b">http://a.io..b</a>
+https://a_b.io https://a.b_c www.a_.io https://a_b.c.io http://a-b.io_ => https://a_b.io https://a.b_c www.a_.io <a href="https://a_b.c.io">https://a_b.c.io</a> <a href="http://a-b.io">http://a-b.io</a>_
+http://_a http://_a.b www.a-b.io => http://_a http://_a.b <a href="http://www.a-b.io">www.a-b.io</a>
+www.a_www.b.io www.a._www.b.io www.a_www.b http://a_www.b.io http://a_www.b www.a.b_www.c.d_www.e.f => <a href="http://www.a_www.b.io">www.a_www.b.io</a> <a href="http://www.a._www.b.io">www.a._www.b.io</a> www.a_www.b <a href="http://a_www.b.io">http://a_www.b.io</a> http://a_www.b <a href="http://www.a.b_www.c.d_www.e.f">www.a.b_www.c.d_www.e.f</a>
+http://a.io/&copy; http://a.io/a&b; http://a.io/&; http://a.io/; http://a.io/?a=b&amp;c => <a href="http://a.io/">http://a.io/</a>© <a href="http://a.io/a">http://a.io/a</a>&amp;b; <a href="http://a.io/&amp;;">http://a.io/&amp;;</a> <a href="http://a.io/;">http://a.io/;</a> <a href="http://a.io/?a=b&amp;amp;c">http://a.io/?a=b&amp;amp;c</a>
+http://a.io/*b* http://a.io/_b_ http://a.io<b> http://a.io/b\*c http://a.io/`b` => <a href="http://a.io/*b">http://a.io/*b</a>* <a href="http://a.io/_b">http://a.io/_b</a>_ <a href="http://a.io">http://a.io</a><b> <a href="http://a.io/b%5C*c">http://a.io/b\*c</a> <a href="http://a.io/%60b%60">http://a.io/`b`</a>
+[http://a.io](b) [c http://a.io d] ![www.a.io](e) [http://a.io]( => <a href="b">http://a.io</a> [c http://a.io d] <img src="e" alt="www.a.io" /> [http://a.io](
+www.a.io/www.b.io http://a.io/http://b.io => <a href="http://www.a.io/www.b.io">www.a.io/www.b.io</a> <a href="http://a.io/http://b.io">http://a.io/http://b.io</a>
+
+-- Mail addresses
+me@a.io me@a.io. a.b+c_d-e@a.io me@a.b.c.io me@a.io_b => <a href="mailto:me@a.io">me@a.io</a> <a href="mailto:me@a.io">me@a.io</a>. <a href="mailto:a.b+c_d-e@a.io">a.b+c_d-e@a.io</a> <a href="mailto:me@a.b.c.io">me@a.b.c.io</a> <a href="mailto:me@a.io_b">me@a.io_b</a>
+me@a me@a.i_ me@a.io- @a.io me@@a.io me@.io me@a..io é@a.io => me@a me@a.i_ me@a.io- @a.io me@@a.io me@.io me@a..io é@a.io
+mailto:me@a.io amailto:me@a.io xmpp:me@a.io/b.c xmpp:me@a.io/b. mailto:@a.io => <a href="mailto:me@a.io">mailto:me@a.io</a> amailto:<a href="mailto:me@a.io">me@a.io</a> <a href="xmpp:me@a.io/b.c">xmpp:me@a.io/b.c</a> <a href="xmpp:me@a.io/b">xmpp:me@a.io/b</a>. mailto:@a.io
+b mailto:me@a.io/c xmpp:me@a.io/ xmpp:me@a.io/b@c a.@b xmpp:me@a.io => b <a href="mailto:me@a.io">mailto:me@a.io</a>/c <a href="xmpp:me@a.io/">xmpp:me@a.io/</a> <a href="xmpp:me@a.io/b@c">xmpp:me@a.io/b@c</a> a.@b <a href="xmpp:me@a.io">xmpp:me@a.io</a>
+xmpp:me@a.io/b. => <a href="xmpp:me@a.io/b">xmpp:me@a.io/b</a>.
+xmpp:me@a.io/b.c => <a href="xmpp:me@a.io/b.c">xmpp:me@a.io/b.c</a>
+xmpp:me@a.io/b => <a href="xmpp:me@a.io/b">xmpp:me@a.io/b</a>
+me&#64;a.io m&#95;e&#64;a.io => <a href="mailto:me@a.io">me@a.io</a> <a href="mailto:m_e@a.io">m_e@a.io</a>
+me\@a.io => <a href="mailto:me@a.io">me@a.io</a>
+m\_e@a.io me@a.io@b.io me@a.io/b => <a href="mailto:m_e@a.io">m_e@a.io</a> <a href="mailto:me@a.io">me@a.io</a>@b.io <a href="mailto:me@a.io">me@a.io</a>/b
+[me@a.io](b) [me@a.io] *me@a.io* _me@a.io_ `me@a.io` <b c='me@a.io'> => <a href="b">me@a.io</a> [<a href="mailto:me@a.io">me@a.io</a>] <em><a href="mailto:me@a.io">me@a.io</a></em> <em><a href="mailto:me@a.io">me@a.io</a></em> <code>me@a.io</code> <b c='me@a.io'>
+http://me@a.io/b me@www.a.io => <a href="http://me@a.io/b">http://me@a.io/b</a> <a href="mailto:me@www.a.io">me@www.a.io</a>
+
+-- HTML
+<b> </b > <b/> <b c d=e f='g' h="i>j"> <b c = d> <a-b> <A1> <b c="d"/> => <b> </b > <b/> <b c d=e f='g' h="i>j"> <b c = d> <a-b> <A1> <b c="d"/>
+<b c.d:e-f_g=h> <b _c> <b :d> <b c='d¶*e*'> <b¶c =¶"d"¶/> => <b c.d:e-f_g=h> <b _c> <b :d> <b c='d¶*e*'> <b¶c =¶"d"¶/>
+<b c=d"> <b <c> <1> </b c> <b c='d> < b> <b:c> <b c=> <b/ > <_a> <b,> => &lt;b c=d&quot;&gt; &lt;b <c> &lt;1&gt; &lt;/b c&gt; &lt;b c='d&gt; &lt; b&gt; &lt;b:c&gt; &lt;b c=&gt; &lt;b/ &gt; &lt;_a&gt; &lt;b,&gt;
+<b c='d'e> <b 1c> <b c=`d`> <b .c> </b => &lt;b c='d'e&gt; &lt;b 1c&gt; &lt;b c=<code>d</code>&gt; &lt;b .c&gt; &lt;/b
+a <!-- *b* --> <!-- b -- c --> <!--> <!---> <!-- <i> => a <!-- *b* --> <!-- b -- c --> <!--> <!---> &lt;!-- <i>
+a <? *b* ?> <!A *b*> <![CDATA[ *c*>d ]]> => a <? *b* ?> <!A *b*> <![CDATA[ *c*>d ]]>
+a <?b <![CDATA[c <!1> <!d => a &lt;?b &lt;![CDATA[c &lt;!1&gt; &lt;!d
+a<!-->*b* c<!--->*d* e<!---->*f* g<??>*h* i<![CDATA[]]>*j* => a<!--><em>b</em> c<!---><em>d</em> e<!----><em>f</em> g<??><em>h</em> i<![CDATA[]]><em>j</em>
+<b c=""> <b c=''> => <b c=""> <b c=''>
+a> <b c="d => a&gt; &lt;b c=&quot;d
+a < => a &lt;
+a </ => a &lt;/
+a <! => a &lt;!
+a <b / => a &lt;b /
+a <b c => a &lt;b c
+?><?x?> => ?&gt;<?x?>
+*<b c="*">* `<b c="`"> [<b c="](d)">](e) => <em><b c="*"></em> <code>&lt;b c=&quot;</code>&quot;&gt; <a href="e"><b c="](d)"></a>
+
+-- Line ends
+a  ¶b\¶c ¶d     ¶   e\  ¶f→→¶g   => a<br />¶b<br />¶c¶d<br />¶e\<br />¶f¶g
+`a  ¶b` <b  ¶c> [d  ¶e](f) *g*  ¶*h*\¶*i* => <code>a   b</code> <b  ¶c> <a href="f">d<br />¶e</a> <em>g</em><br />¶<em>h</em><br />¶<em>i</em>
+a →¶b => a¶b
+a\ => a\
+
+-- Each text starts again
+c [a](/b)¶¶[d](/e) => <p>c <a href="/b">a</a></p>¶<p><a href="/e">d</a></p>¶
+[a¶¶https://a.io => <p>[a</p>¶<p><a href="https://a.io">https://a.io</a></p>¶
+"##
+    for (source, html) in md_rows(table) {
+        // The table shows `<p>` only if the result has more than one paragraph
+        let wanted = if html.starts_with("<p>") { html.clone() } else { "<p>$html</p>\n" }
+        std.r#test.assert_eq_str(source, render_markdown_basic(source), wanted)
+    }
+}
+
+test "characters that are not ASCII" {
+    for (source, html) in [
+        // Letters, marks, and symbols next to emphasis
+        ("é*a*é é_a_é a*\u{301}*b", "é<em>a</em>é é_a_é a<em>\u{301}</em>b"),
+        ("\u{201C}*a*\u{201D} \u{201C}_a_\u{201D} \u{1F600}*a*\u{1F600}", "\u{201C}<em>a</em>\u{201D} \u{201C}<em>a</em>\u{201D} \u{1F600}<em>a</em>\u{1F600}"),
+        ("a*\u{201C}b\u{201D}*c", "a*\u{201C}b\u{201D}*c"),
+        ("a*\u{20AC}b*c", "a*\u{20AC}b*c"),
+        ("a*\u{AB}b*c", "a*\u{AB}b*c"),
+        ("a*\u{24B6}b*c", "a*\u{24B6}b*c"),
+        ("a*\u{24E9}b*c", "a*\u{24E9}b*c"),
+        ("a*\u{1F130}b*c", "a*\u{1F130}b*c"),
+        ("a*\u{1F189}b*c", "a*\u{1F189}b*c"),
+        ("\u{201C}*(a)*\u{201D}", "\u{201C}<em>(a)</em>\u{201D}"),
+        // Spaces next to emphasis, and at the end of a line
+        ("*a\u{A0}*", "*a\u{A0}*"),
+        ("*\u{2003}a* b\u{A0}\u{A0}\nc\u{A0}", "*\u{2003}a* b\u{A0}\u{A0}\nc\u{A0}"),
+        // Hidden characters and private characters are not punctuation and not spaces
+        ("a*\u{200B}b*c a*\u{2028}b*c a*\u{AD}b*c a*\u{2060}b*c a*\u{FEFF}b*c a*\u{E000}b*c a*\u{E0001}b*c", "a<em>\u{200B}b</em>c a<em>\u{2028}b</em>c a<em>\u{AD}b</em>c a<em>\u{2060}b</em>c a<em>\u{FEFF}b</em>c a<em>\u{E000}b</em>c a<em>\u{E0001}b</em>c"),
+        // Numbers that are not a character
+        ("&#xD7FF;&#xD800;&#xDFFF;&#xE000;&#x10FFFF;&#x110000; \\\u{7F}", "\u{D7FF}\u{FFFD}\u{FFFD}\u{E000}\u{10FFFF}\u{FFFD} \\\u{7F}"),
+        // Addresses and names
+        ("https://ä.io/é www.ä.io/b\u{A0}c [a](/é\u{2003}b) http://À.io", "<a href=\"https://%C3%A4.io/%C3%A9\">https://ä.io/é</a> <a href=\"http://www.%C3%A4.io/b%C2%A0c\">www.ä.io/b\u{A0}c</a> <a href=\"/%C3%A9%E2%80%83b\">a</a> <a href=\"http://%C3%80.io\">http://À.io</a>"),
+        ("[a][ÄSS] [ẞß]\n\n[äß]: /b\n[ssSS]: /c", "<a href=\"/b\">a</a> <a href=\"/c\">ẞß</a>"),
+        ("[\u{FB01}] [\u{149}] [\u{1F88}] [\u{130}]\n\n[FI]: /b\n[\u{2BC}N]: /c\n[\u{1F00}\u{3B9}]: /d\n[i\u{307}]: /e", "<a href=\"/b\">\u{FB01}</a> <a href=\"/c\">\u{149}</a> <a href=\"/d\">\u{1F88}</a> <a href=\"/e\">\u{130}</a>"),
+    ] {
+        std.r#test.assert_eq_str(source, render_markdown_basic(source), "<p>$html</p>\n")
+    }
+}
+
+test "a byte order mark, form feeds, and U+000B" {
+    for (source, html) in [
+        ("\u{FEFF}# a", "<h1>a</h1>\n"),
+        // A form feed is not a space in these places
+        ("# a\u{C}", "<h1>a\u{C}</h1>\n"),
+        ("a\n===\u{C}", "<p>a\n===</p>\n"),
+        ("```\na\n```\u{C}", "<pre><code>a\n```\u{C}\n</code></pre>\n"),
+        ("<a>\u{C}\nb", "<p><a>\nb</p>\n"),
+        ("\u{C}a", "<p>\u{C}a</p>\n"),
+        ("[a\u{C}]\n\n[a]: /b", "<p>[a\u{C}]</p>\n"),
+        // A paragraph with only a form feed has no text
+        ("\u{C}\n---", "<hr />\n"),
+        ("\u{C}\n===", "<p>===</p>\n"),
+        ("|a\u{C}|\n|-|", "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n"),
+        ("a\u{B}\nhttps://a.io\u{B}b", "<p>a\n<a href=\"https://a.io\">https://a.io</a>\u{B}b</p>\n"),
+    ] {
+        std.r#test.assert_eq_str(source, render_markdown_basic(source), html)
+    }
+}
+
+test "the limits of a Markdown text" {
+    // The name of a link has at most 999 characters, and an address at most 32 nested parentheses
+    for letter in ["a", "é", "\\*"] {
+        let name = letter.repeat(if letter.len() == 1 || letter == "é" { 999 } else { 499 })
+        assert render_markdown_basic("[$name]\n\n[$name]: /b").starts_with("<p><a href=\"/b\">")
+        assert render_markdown_basic("[$name$letter]\n\n[$name$letter]: /b").starts_with("<p>[")
+    }
+    assert render_markdown_basic("[a](${"(".repeat(32)}${")".repeat(32)})").starts_with("<p><a")
+    assert render_markdown_basic("[a](${"(".repeat(33)}${")".repeat(33)})").starts_with("<p>[a](")
+    // Blocks and images in one another
+    assert render_markdown_basic("${">".repeat(20_000)}a").ends_with("<p>a</p>\n${"</blockquote>\n".repeat(20_000)}")
+    assert render_markdown_basic("${"- ".repeat(5_000)}a").ends_with("<li>a</li>\n${"</ul>\n</li>\n".repeat(4_999)}</ul>\n")
+    assert render_markdown_basic("${"![".repeat(20_000)}a${"](b)".repeat(20_000)}") == "<p><img src=\"b\" alt=\"a\" /></p>\n"
+}
+
+// With a method that reads the rest of the text again for each mark, this test needs minutes
+@timeout(ms: 30_000)
+test "a text with many marks is not slow" {
+    let n: u64 = 100_000
+    let ticks: Vec<str> = ["${"`".repeat(i)}a" for i in 1..1_000]
+    for text in [
+        // Marks without an end
+        std.text.join(ticks, ""), "a <!-- b ".repeat(n), "a <?".repeat(n), "<a b='".repeat(n), "[".repeat(n), "[a](b 'c".repeat(n), "*a_ ".repeat(n), "a*** b_ c** d* ".repeat(n),
+        // Addresses
+        "www.a_b.c ".repeat(n), "_www.a".repeat(n), "://".repeat(n), "http://a.b/${"(".repeat(n)}${")".repeat(n)}", "${"a".repeat(n)}${"@b".repeat(n)}", "http://a.b/${"&a;".repeat(n)}",
+        // Blocks in one another, and then many lines
+        "${"- ".repeat(n)}a", "${"- ".repeat(1_000)}a\n${"\n".repeat(n)}b", "${"> ".repeat(1_000)}a\n${"b\n".repeat(n)}",
+        // Lines that can be a table or a definition
+        "|a\n".repeat(n), "a\n${":-\n".repeat(n)}", "[a]: b 'c\n".repeat(n), "a\n${"=\n-\n".repeat(n)}",
+    ] {
+        let _ = render_markdown_basic(text)
+    }
+}

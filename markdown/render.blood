@@ -6,7 +6,7 @@ pub struct MarkdownRenderOutput {
     pub has_math: bool,
 }
 
-/// Full Bouze Markdown renderer wrapping Blood's `md` package with Douze-compatible extensions:
+/// The Markdown renderer with the extensions of Douze:
 /// - `::::tabs[Group]` / `:::tab[Label]`
 /// - `:::note[Title]` / `:::tip` / `:::caution` / `:::danger` custom containers
 /// - `> [!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]` GitHub alerts

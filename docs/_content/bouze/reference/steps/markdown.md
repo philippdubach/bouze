@@ -4,7 +4,7 @@ description: Converts Markdown files to HTML with GFM extensions, asides, tabs, 
 liquid: false
 ---
 
-`uses: markdown` converts `.md` files to `.html` using Blood's native `md` CommonMark/GFM parser plus Bouze's built-in preprocessing extensions (`markdown/render.blood`), configured by the top-level [`markdown:` section](../configuration.md#markdown) of `bouze.yml`.
+`uses: markdown` converts `.md` files to `.html`. Bouze has its own Markdown parser for CommonMark and the extensions of GitHub. `markdown/render.blood` adds the other extensions. The options are in the top-level [`markdown:` section](../configuration.md#markdown) of `bouze.yml`.
 
 | | |
 | --- | --- |

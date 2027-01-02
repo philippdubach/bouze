@@ -1,0 +1,688 @@
+namespace bouze
+
+/// A part of a text: the bytes from `start` to `end`.
+@derive(Copy)
+pub struct MdSpan {
+    pub start: u64,
+    pub end: u64,
+}
+
+pub fn MdSpan.of(s: MdSpan, text: [u8]) -> [u8] { text[s.start..s.end] }
+
+pub fn MdSpan.len(s: MdSpan) -> u64 { s.end - s.start }
+
+/// The address and the title of a link or an image. The parts are in `MdDoc.decoded`.
+@derive(Copy)
+pub struct MdTarget {
+    pub url: MdSpan,
+    pub title: Option<MdSpan>,
+}
+
+@derive(Copy)
+pub enum MdAlign { None, Left, Right, Center }
+
+/// The checkbox of a list item.
+@derive(Copy)
+pub enum MdTask { None, Open, Done }
+
+@derive(Copy)
+pub enum MdKind {
+    Page,
+    Quote,
+    /// `start` is the number of the first item. A tight list has no empty lines between its items, and between the blocks of an item.
+    List { ordered: bool, start: u64, tight: bool },
+    Item { task: MdTask },
+    Paragraph,
+    Heading { level: u8 },
+    /// The line `---`.
+    Rule,
+    /// `info` is the text after the fence.
+    Code { info: MdSpan },
+    Html,
+    /// `columns` is a part of `MdDoc.aligns`, and `rows` is a part of `MdDoc.rows`. The first row is the header.
+    Table { columns: MdSpan, rows: MdSpan },
+}
+
+/// A block of a Markdown text. `parent`, `prev`, `next`, `first`, and `last` are positions in `MdDoc.blocks`; 0 is no block.
+@derive(Copy)
+pub struct MdBlock {
+    pub kind: MdKind,
+    /// The first line of the block in the Markdown text. The first line of the text is 0.
+    pub line: u64,
+    /// The text of a paragraph, a heading, a code block, or an HTML block in `MdDoc.text`.
+    pub text: MdSpan,
+    pub parent: u64,
+    pub prev: u64,
+    pub next: u64,
+    /// The first and the last block in this block.
+    pub first: u64,
+    pub last: u64,
+}
+
+/// A Markdown text as a tree of blocks.
+pub struct MdDoc {
+    /// The text of the blocks, without the marks of the quotes and lists around it.
+    pub text: Vec<u8>,
+    /// Addresses, titles, and character references after their escapes are decoded.
+    pub decoded: Vec<u8>,
+    /// The first block is the page.
+    pub blocks: Vec<MdBlock>,
+    /// The link definitions, such as `[name]: /address "title"`.
+    pub links: Map<str, MdTarget>,
+    pub aligns: Vec<MdAlign>,
+    /// The cells of each table row, as a part of `cells`.
+    pub rows: Vec<MdSpan>,
+    /// The cells of the tables, as parts of `text`.
+    pub cells: Vec<MdSpan>,
+}
+
+/// An open block, and its rule for the next line.
+@derive(Copy)
+priv struct MdOpen {
+    block: u64,
+    rule: MdOpenRule,
+    /// True if an empty line is between this block and the block before it.
+    after_space: bool,
+    /// The number of open blocks up to the innermost quote.
+    quotes: u64,
+}
+
+@derive(Copy)
+priv enum MdOpenRule {
+    Page,
+    Quote,
+    List { mark: u8 },
+    /// The next lines need this many columns of spaces.
+    Item { indent: u64 },
+    /// The block has only one line.
+    Line,
+    Paragraph,
+    Fence { mark: u8, length: u64, indent: u64 },
+    IndentedCode,
+    /// The number of the rule in the CommonMark specification, from 1 to 7.
+    Html { rule: u8 },
+    Table,
+}
+
+priv struct MdParser {
+    doc: MdDoc,
+    /// The open blocks, from the page to the innermost block.
+    open: Vec<MdOpen>,
+    line: u64,
+    /// The position in the line, in bytes and in columns. A tab goes to the next multiple of four columns.
+    at: u64,
+    column: u64,
+    /// True if the mark of a block used only a part of the tab at `at`.
+    in_tab: bool,
+    /// The next byte that is not a space or a tab, and the number of columns before it.
+    next: u64,
+    indent: u64,
+    blank: bool,
+    /// True if empty lines are between the last block and this line.
+    after_space: bool,
+    /// No rule such as `---` starts before this position of the line.
+    no_rule: u64,
+}
+
+/// Read the blocks of a Markdown text: CommonMark, and the tables and task lists of GitHub.
+/// The method is from the CommonMark specification. For each line, find the open blocks that go on and the new blocks that
+/// start. Then add the rest of the line to the innermost block.
+pub fn parse_md_blocks(src: str) -> MdDoc {
+    let text: [u8] = without_bom(src)
+    let none = MdSpan { start: 0, end: 0 }
+    let p = MdParser {
+        doc: MdDoc {
+            text: Vec.with_capacity(text.len + 1),
+            decoded: [],
+            blocks: [MdBlock { kind: .Page, line: 0, text: none, parent: 0, prev: 0, next: 0, first: 0, last: 0 }],
+            links: Map.new(),
+            aligns: [],
+            rows: [],
+            cells: [],
+        },
+        open: [MdOpen { block: 0, rule: .Page, after_space: false, quotes: 0 }],
+        line: 0,
+        at: 0,
+        column: 0,
+        in_tab: false,
+        next: 0,
+        indent: 0,
+        blank: false,
+        after_space: false,
+        no_rule: 0,
+    }
+    let at: u64 = 0
+    while at < text.len {
+        let end = std.bytes.find_byte2(text, at, text.len, '\n', '\r')
+        p.read_line(text[at..end])
+        p.line = p.line + 1
+        at = if end + 1 < text.len && text[end] == '\r' && text[end + 1] == '\n' { end + 2 } else { end + 1 }
+    }
+    p.close_to(0)
+    move p.doc
+}
+
+priv fn MdParser.read_line(mut p: MdParser, line: [u8]) {
+    p.at = 0
+    p.column = 0
+    p.in_tab = false
+    p.no_rule = 0
+    p.look(line)
+    // The open blocks that go on
+    let kept: u64 = 1
+    while kept < p.open.len() {
+        // All lists and items go on after an empty line, so only the innermost block needs a check
+        if p.at == line.len && p.open[p.open.len() - 1].quotes <= kept { kept = p.open.len() - 1 }
+        let goes_on = match p.open[kept].rule {
+            .Page | .List { .. } => true
+            .Quote => p.take_quote_mark(line)
+            .Item { indent } => {
+                // An item can start with only one empty line
+                let item = p.doc.blocks[p.open[kept].block]
+                let goes_on = if p.blank { item.first != 0 || item.line + 1 < p.line } else { p.indent >= indent }
+                if goes_on { p.skip(line, indent) }
+                goes_on
+            }
+            .Line => false
+            .Paragraph | .Table => !p.blank
+            .Fence { mark, length, indent } => {
+                if p.indent < 4 && md_fence_closes(line[p.next..line.len], mark, length) {
+                    p.close_to(kept)
+                    return
+                }
+                p.skip(line, indent)
+                true
+            }
+            .IndentedCode => {
+                let goes_on = p.blank || p.indent >= 4
+                if goes_on { p.skip(line, 4) }
+                goes_on
+            }
+            .Html { rule } => !p.blank || rule < 6
+        }
+        if !goes_on { break }
+        kept = kept + 1
+    }
+    // The new blocks that start
+    while !p.blank && !(p.open[kept - 1].rule is .Fence { .. } | .IndentedCode | .Html { .. }) {
+        match p.start_block(line, kept) {
+            .None => break
+            .Closed => return
+            .Open => kept = p.open.len()
+        }
+    }
+    // The text. A paragraph goes on, also without the marks of the blocks around it.
+    if !p.blank && p.open[p.open.len() - 1].rule is .Paragraph {
+        p.skip_spaces()
+        p.add_text(line)
+        return
+    }
+    p.close_to(kept)
+    match p.open[kept - 1].rule {
+        .Fence { .. } | .IndentedCode => p.add_text(line)
+        .Html { rule } => {
+            p.add_text(line)
+            if md_html_closes(line[p.at..line.len], rule) { p.close_to(kept - 1) }
+        }
+        .Table => p.add_row(line[p.next..line.len])
+        // A line with only the mark of an item is not an empty line
+        _ if p.blank => p.after_space = p.doc.blocks[p.open[kept - 1].block].line < p.line
+        _ => {
+            let _ = p.add_block(kept, .Paragraph, .Paragraph)
+            p.skip_spaces()
+            p.add_text(line)
+        }
+    }
+}
+
+priv enum MdStart { None, Closed, Open }
+
+/// Start the block whose mark is at `next`. `kept` is the number of open blocks that go on.
+/// The result is `.Closed` if the block uses the full line, and `.Open` if the line can have more text or more blocks.
+priv fn MdParser.start_block(mut p: MdParser, line: [u8], kept: u64) -> MdStart {
+    let in_paragraph = p.open[kept - 1].rule is .Paragraph
+    // The line can also go on with a paragraph that is in a block without a mark on this line
+    let may_go_on = p.open[p.open.len() - 1].rule is .Paragraph
+    if p.indent >= 4 {
+        if may_go_on { return .None }
+        p.skip(line, 4)
+        let _ = p.add_block(kept, .Code { info: p.end_span() }, .IndentedCode)
+        return .Open
+    }
+    let rest = line[p.next..line.len]
+    let b = rest[0]
+    if in_paragraph && (b == '|' || b == ':' || b == '-') && p.start_table(rest, kept) { return .Closed }
+    if b == '>' {
+        let _ = p.take_quote_mark(line)
+        let _ = p.add_block(kept, .Quote, .Quote)
+        return .Open
+    }
+    if b == '#' && md_heading(rest) is .Some((level, text)) {
+        let id = p.add_block(kept, .Heading { level }, .Line)
+        p.doc.text.push_bytes(text.of(rest))
+        p.doc.blocks[id].text.end = p.doc.text.len()
+        return .Closed
+    }
+    if b == '`' || b == '~' {
+        let length = md_run(rest, 0)
+        if length >= 3 && (b == '~' || !md_has(rest[length..rest.len], '`')) {
+            let info = md_trim(rest, MdSpan { start: length, end: rest.len })
+            let id = p.add_block(kept, .Rule, .Fence { mark: b, length, indent: p.indent })
+            let start = p.doc.text.len()
+            p.doc.text.push_bytes(info.of(rest))
+            let end = p.doc.text.len()
+            p.doc.blocks[id].kind = .Code { info: MdSpan { start, end } }
+            p.doc.blocks[id].text = MdSpan { start: end, end }
+            return .Closed
+        }
+    }
+    if b == '<' {
+        let rule = md_html_starts(rest)
+        if rule > 0 && (rule < 7 || !may_go_on) {
+            let _ = p.add_block(kept, .Html, .Html { rule })
+            return .Open
+        }
+    }
+    if in_paragraph && (b == '=' || b == '-') && md_is_blank(rest[md_run(rest, 0)..rest.len]) {
+        let id = p.open[kept - 1].block
+        p.take_definitions(id)
+        let start = p.doc.blocks[id].text.start
+        if p.text_end(start) > start {
+            p.doc.blocks[id].kind = .Heading { level: if b == '=' { 1 } else { 2 } }
+            p.close_to(kept - 1)
+            return .Closed
+        }
+        p.doc.text.truncate(start)
+    }
+    if (b == '*' || b == '-' || b == '_') && p.is_rule(line) {
+        let _ = p.add_block(kept, .Rule, .Line)
+        return .Closed
+    }
+    if md_list_mark(rest) is .Some((mark, length, number)) {
+        let ordered = mark == '.' || mark == ')'
+        // Only an item with text can interrupt a paragraph. An ordered list must then start with 1.
+        if !in_paragraph || (!md_is_blank(rest[length..rest.len]) && (!ordered || number == 1)) {
+            let same_list = p.open[kept - 1].rule is .List { mark: last } && last == mark
+            if !same_list {
+                let _ = p.add_block(kept, .List { ordered, start: number, tight: true }, .List { mark })
+            }
+            let lists = if same_list { kept } else { p.open.len() }
+            let indent = p.indent + length
+            p.skip_mark(line, length)
+            // Five or more spaces after the mark are one space and an indented code block
+            let spaces = if p.blank || p.indent > 4 { 1 } else { p.indent }
+            p.skip(line, spaces)
+            let _ = p.add_block(lists, .Item { task: .None }, .Item { indent: indent + spaces })
+            return .Open
+        }
+    }
+    .None
+}
+
+/// Add a block to the block `open[kept - 1]`, and close the blocks that are open in it.
+priv fn MdParser.add_block(mut p: MdParser, kept: u64, kind: MdKind, rule: MdOpenRule) -> u64 {
+    p.close_to(kept)
+    // A list can have only items, and a paragraph or a table can have no blocks
+    while p.open[p.open.len() - 1].rule is .List { .. } && !(kind is .Item { .. }) || p.open[p.open.len() - 1].rule is .Line | .Paragraph | .Table {
+        p.close_to(p.open.len() - 1)
+    }
+    let parent = p.open[p.open.len() - 1].block
+    let id = p.doc.blocks.len()
+    let prev = p.doc.blocks[parent].last
+    p.doc.blocks.push(MdBlock { kind, line: p.line, text: p.end_span(), parent, prev, next: 0, first: 0, last: 0 })
+    if prev == 0 { p.doc.blocks[parent].first = id } else { p.doc.blocks[prev].next = id }
+    p.doc.blocks[parent].last = id
+    let quotes = if kind is .Quote { p.open.len() + 1 } else { p.open[p.open.len() - 1].quotes }
+    p.open.push(MdOpen { block: id, rule, after_space: p.after_space && prev != 0, quotes })
+    p.after_space = false
+    id
+}
+
+priv fn MdParser.end_span(p: MdParser) -> MdSpan { MdSpan { start: p.doc.text.len(), end: p.doc.text.len() } }
+
+/// Close the open blocks after the first `kept`.
+priv fn MdParser.close_to(mut p: MdParser, kept: u64) {
+    while p.open.len() > kept {
+        let Some(o) = p.open.try_pop() else { return }
+        let id = o.block
+        match o.rule {
+            .Paragraph => {
+                if !p.close_paragraph(id) {
+                    p.after_space = o.after_space
+                    continue
+                }
+            }
+            // The empty lines in a quote are not between the blocks around it
+            .Quote => p.after_space = false
+            .Fence { .. } => p.doc.blocks[id].text.end = p.doc.text.len()
+            .IndentedCode | .Html { .. } => {
+                // The empty lines at the end are after the block. The text of an HTML block keeps them.
+                let start = p.doc.blocks[id].text.start
+                let end = p.doc.text.len()
+                while end > start + 1 && md_is_blank_line_before(p.doc.text.view_of(), start, end) {
+                    end = md_line_start(p.doc.text.view_of(), start, end - 1)
+                    p.after_space = true
+                }
+                p.doc.blocks[id].text.end = if o.rule is .Html { .. } { p.doc.text.len() } else { end }
+            }
+            _ => ()
+        }
+        if o.after_space { p.loosen_list(id) }
+    }
+}
+
+/// A list is not tight if an empty line is before one of its items, or before a block in an item.
+priv fn MdParser.loosen_list(mut p: MdParser, id: u64) {
+    let b = p.doc.blocks[id]
+    let list = if b.kind is .Item { .. } { b.parent } else { p.doc.blocks[b.parent].parent }
+    if p.doc.blocks[list].kind is .List { ordered, start, .. } {
+        p.doc.blocks[list].kind = .List { ordered, start, tight: false }
+    }
+}
+
+/// The end of the text from `start`, without the white space at its end.
+priv fn MdParser.text_end(p: MdParser, start: u64) -> u64 {
+    let end = p.doc.text.len()
+    while end > start && std.text.is_ascii_space(p.doc.text[end - 1]) { end = end - 1 }
+    end
+}
+
+/// Close a paragraph. Remove it if it had only link definitions; the result is then false.
+priv fn MdParser.close_paragraph(mut p: MdParser, id: u64) -> bool {
+    p.take_definitions(id)
+    let b = p.doc.blocks[id]
+    let span = MdSpan { start: b.text.start, end: p.text_end(b.text.start) }
+    if span.len() == 0 {
+        if b.prev == 0 { p.doc.blocks[b.parent].first = 0 } else { p.doc.blocks[b.prev].next = 0 }
+        p.doc.blocks[b.parent].last = b.prev
+        return false
+    }
+    if b.prev == 0 && b.kind is .Paragraph && p.doc.blocks[b.parent].kind is .Item { .. } {
+        let text = span.of(p.doc.text.view_of())
+        if text.len > 3 && text[0] == '[' && text[2] == ']' && (text[3] == ' ' || text[3] == '\t') {
+            let task: MdTask = if text[1] == ' ' { .Open } else if text[1] == 'x' || text[1] == 'X' { .Done } else { .None }
+            if !(task is .None) {
+                p.doc.blocks[b.parent].kind = .Item { task }
+                span.start = span.start + 4
+            }
+        }
+    }
+    p.doc.blocks[id].text = span
+    true
+}
+
+/// Take the link definitions from the start of a paragraph.
+priv fn MdParser.take_definitions(mut p: MdParser, id: u64) {
+    let at = p.doc.blocks[id].text.start
+    let end = p.doc.text.len()
+    while at < end && p.doc.text[at] == '[' {
+        let .Some(after) = md_definition(p.doc.text.view_range(at, end), mut p.doc.links, mut p.doc.decoded) else { break }
+        p.doc.blocks[id].line = p.doc.blocks[id].line + std.bytes.count_byte(p.doc.text.view_range(at, at + after), '\n')
+        at = at + after
+    }
+    p.doc.blocks[id].text.start = at
+}
+
+/// Start a table if the line is a delimiter row such as `|---|:-:|`, and the last line of the paragraph has a `|` and the same
+/// number of cells. The lines before it stay a paragraph.
+priv fn MdParser.start_table(mut p: MdParser, line: [u8], kept: u64) -> bool {
+    let columns: Vec<MdAlign> = []
+    let cells: Vec<MdSpan> = []
+    let _ = md_split_row(line, mut cells)
+    for cell in cells {
+        let .Some(align) = md_column_align(cell.of(line)) else { return false }
+        columns.push(align)
+    }
+    cells.clear()
+    let id = p.open[kept - 1].block
+    let start = md_line_start(p.doc.text.view_of(), p.doc.blocks[id].text.start, p.doc.text.len() - 1)
+    let header = p.doc.text.view_range(start, p.doc.text.len() - 1).to_vec()
+    if !md_split_row(header, mut cells) || cells.len() != columns.len() { return false }
+    p.doc.text.truncate(start)
+    // The table starts at the header
+    p.line = p.line - 1
+    let first_column = p.doc.aligns.len()
+    for align in columns { p.doc.aligns.push(align) }
+    let rows = MdSpan { start: p.doc.rows.len(), end: p.doc.rows.len() }
+    let _ = p.add_block(kept, .Table { columns: MdSpan { start: first_column, end: p.doc.aligns.len() }, rows }, .Table)
+    p.add_row(header)
+    p.line = p.line + 1
+    true
+}
+
+/// Add a row to the innermost block, which is a table.
+priv fn MdParser.add_row(mut p: MdParser, row: [u8]) {
+    let first = p.doc.cells.len()
+    let _ = md_split_row(row, mut p.doc.cells)
+    for i in first..p.doc.cells.len() {
+        let start = p.doc.text.len()
+        md_push_cell(mut p.doc.text, p.doc.cells[i].of(row))
+        p.doc.cells[i] = MdSpan { start, end: p.doc.text.len() }
+    }
+    p.doc.rows.push(MdSpan { start: first, end: p.doc.cells.len() })
+    let id = p.open[p.open.len() - 1].block
+    if p.doc.blocks[id].kind is .Table { columns, rows } {
+        p.doc.blocks[id].kind = .Table { columns, rows: MdSpan { start: rows.start, end: p.doc.rows.len() } }
+    }
+}
+
+/// Add the rest of the line to the text of the innermost block.
+priv fn MdParser.add_text(mut p: MdParser, line: [u8]) {
+    if p.in_tab {
+        for _ in 0..4 - p.column % 4 { p.doc.text.push(' ') }
+        p.at = p.at + 1
+    }
+    p.doc.text.push_bytes(line[p.at..line.len])
+    p.doc.text.push('\n')
+}
+
+/// Find the next byte after `at` that is not a space or a tab.
+priv fn MdParser.look(mut p: MdParser, line: [u8]) {
+    let column = p.column
+    p.next = p.at
+    while p.next < line.len && md_is_space(line[p.next]) {
+        column = if line[p.next] == '\t' { column + 4 - column % 4 } else { column + 1 }
+        p.next = p.next + 1
+    }
+    p.indent = column - p.column
+    p.blank = p.next == line.len
+}
+
+/// Go to `next`.
+priv fn MdParser.skip_spaces(mut p: MdParser) {
+    p.at = p.next
+    p.column = p.column + p.indent
+    p.in_tab = false
+}
+
+/// Go over `columns` columns of spaces and tabs, or over fewer if the line has fewer.
+priv fn MdParser.skip(mut p: MdParser, line: [u8], columns: u64) {
+    let left = std.num.min(columns, p.indent)
+    p.indent = p.indent - left
+    while left > 0 {
+        let width = if line[p.at] == '\t' { 4 - p.column % 4 } else { 1 }
+        p.in_tab = width > left
+        if p.in_tab {
+            p.column = p.column + left
+            return
+        }
+        p.column = p.column + width
+        p.at = p.at + 1
+        left = left - width
+    }
+}
+
+/// Go over the mark at `next`, which has `length` bytes.
+priv fn MdParser.skip_mark(mut p: MdParser, line: [u8], length: u64) {
+    p.skip_spaces()
+    p.at = p.at + length
+    p.column = p.column + length
+    p.look(line)
+}
+
+/// Go over the `>` of a quote and the space after it.
+priv fn MdParser.take_quote_mark(mut p: MdParser, line: [u8]) -> bool {
+    if p.blank || p.indent > 3 || line[p.next] != '>' { return false }
+    p.skip_mark(line, 1)
+    p.skip(line, 1)
+    true
+}
+
+pub fn md_is_space(b: u8) -> bool { b == ' ' || b == '\t' }
+
+/// True if the text has only spaces and tabs.
+priv fn md_is_blank(text: [u8]) -> bool {
+    for b in text {
+        if !md_is_space(b) { return false }
+    }
+    true
+}
+
+pub fn md_has(text: [u8], b: u8) -> bool { std.bytes.find_byte(text, 0, text.len, b) < text.len }
+
+/// The part of `span` without the spaces, tabs, and line ends at its start and end.
+pub fn md_trim(text: [u8], span: MdSpan) -> MdSpan {
+    let start = span.start
+    let end = span.end
+    while start < end && (md_is_space(text[start]) || text[start] == '\n') { start = start + 1 }
+    while end > start && (md_is_space(text[end - 1]) || text[end - 1] == '\n') { end = end - 1 }
+    MdSpan { start, end }
+}
+
+/// The number of bytes from `at` that are the same as the byte at `at`.
+pub fn md_run(text: [u8], at: u64) -> u64 {
+    let i = at + 1
+    while i < text.len && text[i] == text[at] { i = i + 1 }
+    i - at
+}
+
+/// The start of the line that ends at `end`.
+priv fn md_line_start(text: [u8], from: u64, end: u64) -> u64 {
+    let i = end
+    while i > from && text[i - 1] != '\n' { i = i - 1 }
+    i
+}
+
+/// True if the line whose line end is before `end` has only spaces and tabs.
+priv fn md_is_blank_line_before(text: [u8], from: u64, end: u64) -> bool {
+    let i = end - 1
+    while i > from && md_is_space(text[i - 1]) { i = i - 1 }
+    i == from || text[i - 1] == '\n'
+}
+
+/// The level and the text of a heading such as `## Text ##`.
+priv fn md_heading(line: [u8]) -> Option<(u8, MdSpan)> {
+    let level = md_run(line, 0)
+    if level > 6 || (level < line.len && !md_is_space(line[level])) { return .None }
+    let text = md_trim(line, MdSpan { start: level, end: line.len })
+    let end = text.end
+    while end > text.start && line[end - 1] == '#' { end = end - 1 }
+    if end == text.start || md_is_space(line[end - 1]) { text = md_trim(line, MdSpan { start: text.start, end }) }
+    .Some((level.to_u8(), text))
+}
+
+/// True if the rest of the line is a rule such as `---` or `* * *`.
+priv fn MdParser.is_rule(mut p: MdParser, line: [u8]) -> bool {
+    if p.next < p.no_rule { return false }
+    let count: u64 = 0
+    for i in p.next..line.len {
+        if line[i] == line[p.next] {
+            count = count + 1
+        } else if !md_is_space(line[i]) {
+            // In a line such as `- - - a`, each `-` starts a list. Do not read the line again for each of them.
+            p.no_rule = i
+            return false
+        }
+    }
+    count >= 3
+}
+
+/// The mark of a list item: its byte, its length, and the number of the item. The byte of `1.` is `.`.
+priv fn md_list_mark(line: [u8]) -> Option<(u8, u64, u64)> {
+    let length: u64 = 0
+    let number: u64 = 0
+    while length < line.len && length < 9 && std.text.is_ascii_digit(line[length]) {
+        number = number * 10 + (line[length] - '0').to_u64()
+        length = length + 1
+    }
+    if length == line.len { return .None }
+    let mark = line[length]
+    let is_mark = if length == 0 { mark == '-' || mark == '*' || mark == '+' } else { mark == '.' || mark == ')' }
+    length = length + 1
+    if !is_mark || (length < line.len && !md_is_space(line[length])) { return .None }
+    .Some((mark, length, number))
+}
+
+priv fn md_fence_closes(line: [u8], mark: u8, length: u64) -> bool {
+    if line.len == 0 || line[0] != mark { return false }
+    let run = md_run(line, 0)
+    run >= length && md_is_blank(line[run..line.len])
+}
+
+/// Add the cells of a table row to `cells`. A `|` in a code span or after a `\` is a part of a cell.
+/// The result is true if the row has a `|` between or around its cells.
+pub fn md_split_row(row: [u8], mut cells: Vec<MdSpan>) -> bool {
+    let first = cells.len()
+    let all = md_trim(row, MdSpan { start: 0, end: row.len })
+    let start = all.start
+    if start < all.end && row[start] == '|' { start = start + 1 }
+    let spans = MdCodeSpans.new()
+    let i = start
+    while i < all.end {
+        match row[i] {
+            '\\' => i = i + 2
+            '`' => {
+                let run = md_run(row, i)
+                i = spans.end(row, i, run) ?? i + run
+            }
+            '|' => {
+                cells.push(md_cell(row, start, i))
+                i = i + 1
+                start = i
+            }
+            _ => i = i + 1
+        }
+    }
+    // A row has at least one cell
+    if start < all.end || cells.len() == first { cells.push(md_cell(row, start, all.end)) }
+    start > all.start
+}
+
+/// The text of a cell, without the white space at its start and end.
+priv fn md_cell(row: [u8], from: u64, to: u64) -> MdSpan {
+    let start = from
+    let end = to
+    while start < end && std.text.is_ascii_space(row[start]) { start = start + 1 }
+    while end > start && std.text.is_ascii_space(row[end - 1]) { end = end - 1 }
+    MdSpan { start, end }
+}
+
+/// The alignment of a column, from a cell such as `:---:` of the delimiter row.
+priv fn md_column_align(cell: [u8]) -> Option<MdAlign> {
+    let left = cell.len > 0 && cell[0] == ':'
+    let right = cell.len > 1 && cell[cell.len - 1] == ':'
+    let start: u64 = if left { 1 } else { 0 }
+    let end = if right { cell.len - 1 } else { cell.len }
+    if end <= start { return .None }
+    for b in cell[start..end] {
+        if b != '-' { return .None }
+    }
+    .Some(if left && right { .Center } else if left { .Left } else if right { .Right } else { .None })
+}
+
+/// Add the text of a cell, with `|` in place of `\|`.
+priv fn md_push_cell(mut out: Vec<u8>, cell: [u8]) {
+    let from: u64 = 0
+    let i: u64 = 0
+    while i + 1 < cell.len {
+        if cell[i] == '\\' {
+            if cell[i + 1] == '|' {
+                out.push_bytes(cell[from..i])
+                from = i + 1
+            }
+            i = i + 1
+        }
+        i = i + 1
+    }
+    out.push_bytes(cell[from..cell.len])
+}

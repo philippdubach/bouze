@@ -1,0 +1,940 @@
+namespace bouze
+
+@derive(Copy)
+pub enum MdTag { Em, Strong, Del }
+
+/// An element in the text of a block. The events between `Link` and `EndLink`, `Image` and `EndImage`, and `Open` and `Close`
+/// are the content of the element.
+@derive(Copy)
+pub enum MdInline {
+    /// A part of the text of the block.
+    Text { text: MdSpan },
+    /// A part of `MdDoc.decoded`, such as the `©` of `&copy;`.
+    Decoded { text: MdSpan },
+    Code { text: MdSpan },
+    Html { text: MdSpan },
+    /// An address that is also the text of the link, such as `<https://a.io>`. `url` and `text` are parts of `MdDoc.decoded`.
+    Autolink { url: MdSpan, text: MdSpan },
+    Link { target: MdTarget },
+    EndLink,
+    Image { target: MdTarget },
+    EndImage,
+    Open { tag: MdTag },
+    Close { tag: MdTag },
+    Break { hard: bool },
+}
+
+/// The parser for the text of a block: the inline elements of CommonMark, and the deleted text and the links of GitHub.
+pub struct MdInlines {
+    /// The result of `parse`.
+    pub events: Vec<MdInline>,
+    tokens: Vec<MdToken>,
+    runs: Vec<MdRun>,
+    pairs: Vec<MdPair>,
+    /// The runs that `match_runs` did not see yet.
+    pending: Vec<u64>,
+    brackets: Vec<MdBracket>,
+    /// The position of the `]` of the last link. A link cannot be in a different link.
+    last_link: u64,
+}
+
+@derive(Copy)
+priv enum MdToken {
+    Event { event: MdInline },
+    /// A position in `MdInlines.runs`.
+    Run { run: u64 },
+}
+
+/// A run of `*`, `_`, or `~`.
+@derive(Copy)
+priv struct MdRun {
+    mark: u8,
+    size: u64,
+    can_open: bool,
+    can_close: bool,
+    /// The characters that are not in a pair.
+    rest: MdSpan,
+    /// The pairs that the run closes, as a part of `MdInlines.pairs`.
+    closes: MdSpan,
+    /// The outermost pair that the run opens, as a position in `MdInlines.pairs` plus 1. 0 is no pair.
+    opens: u64,
+}
+
+/// The start and the end of an element such as `*text*`.
+@derive(Copy)
+priv struct MdPair {
+    tag: MdTag,
+    /// The next pair that the same run opens, as in `MdRun.opens`.
+    inner: u64,
+}
+
+/// A `[` or `![` without its `]`.
+@derive(Copy)
+priv struct MdBracket {
+    /// The position after the `[`.
+    at: u64,
+    image: bool,
+    /// The position of the text `[` in `MdInlines.tokens`.
+    token: u64,
+    /// The number of runs in `MdInlines.pending` before the bracket.
+    pending: u64,
+}
+
+pub fn MdInlines.new() -> MdInlines {
+    MdInlines { events: [], tokens: [], runs: [], pairs: [], pending: [], brackets: [], last_link: 0 }
+}
+
+/// The bytes that can start an inline element, and the bytes of an address without brackets: the `:` of `https://a.io`, the first
+/// `.` of `www.a.io`, and the `@` of `me@a.io`.
+priv const MD_INLINE_MARKS: std.bytes.ByteSet = std.bytes.ByteSet.of(b"\\`*_~[]!&<\n:.@")
+
+/// Find the inline elements in the text of a block. `links` has the link definitions of the Markdown text.
+pub fn MdInlines.parse(mut p: MdInlines, text: [u8], links: Map<str, MdTarget>, mut decoded: Vec<u8>) {
+    p.tokens.clear()
+    p.runs.clear()
+    p.pairs.clear()
+    p.pending.clear()
+    p.brackets.clear()
+    p.last_link = 0
+    let codes = MdCodeSpans.new()
+    let ends = MdEnds { missing: [] }
+    let has_mail = false
+    let name_end: u64 = 0
+    // The text from `from` to `i` is not in `tokens` yet
+    let from: u64 = 0
+    let i: u64 = 0
+    while MD_INLINE_MARKS.find_first(text, i) is .Some(mark) {
+        i = mark
+        let next: u8 = if i + 1 < text.len { text[i + 1] } else { 0 }
+        match text[i] {
+            '\\' => {
+                if next == '\n' {
+                    p.push_text(from, i)
+                    p.push(.Break { hard: true })
+                    from = i + 2
+                } else if is_md_punctuation(next) {
+                    p.push_text(from, i)
+                    has_mail = has_mail || next == '@'
+                    from = i + 1
+                } else {
+                    i = i + 1
+                    continue
+                }
+                i = i + 2
+            }
+            '`' => {
+                let run = md_run(text, i)
+                let end = codes.end(text, i, run) ?? 0
+                if end > 0 {
+                    p.push_text(from, i)
+                    p.push(.Code { text: md_code_text(text, MdSpan { start: i + run, end: end - run }) })
+                    from = end
+                }
+                i = if end > 0 { end } else { i + run }
+            }
+            '*' | '_' | '~' => {
+                let end = i + md_run(text, i)
+                if p.push_run(text, from, MdSpan { start: i, end }) { from = end }
+                i = end
+            }
+            '[' => {
+                p.push_text(from, i)
+                p.push_bracket(MdSpan { start: i, end: i + 1 }, false)
+                i = i + 1
+                from = i
+            }
+            '!' if next == '[' => {
+                p.push_text(from, i)
+                p.push_bracket(MdSpan { start: i, end: i + 2 }, true)
+                i = i + 2
+                from = i
+            }
+            ']' => {
+                let end = p.close_bracket(text, from, i, links, mut decoded) ?? 0
+                if end > 0 { from = end }
+                i = if end > 0 { end } else { i + 1 }
+            }
+            '&' => {
+                let start = decoded.len()
+                let end = push_md_reference(mut decoded, text, i) ?? 0
+                if end > 0 {
+                    p.push_text(from, i)
+                    p.push(.Decoded { text: MdSpan { start, end: decoded.len() } })
+                    has_mail = has_mail || md_has(decoded.view_range(start, decoded.len()), '@')
+                    from = end
+                }
+                i = if end > 0 { end } else { i + 1 }
+            }
+            '<' => {
+                let end = md_angle_link_end(text, i) ?? 0
+                if end > 0 {
+                    let address = text[i + 1..end - 1]
+                    p.push_text(from, i)
+                    let start = decoded.len()
+                    if md_is_mail(address) { decoded.push_bytes(b"mailto:") }
+                    let shown = decoded.len()
+                    push_md_decoded(mut decoded, address, false)
+                    p.push(md_autolink(decoded, start, shown))
+                } else {
+                    end = md_html_end(text, i, mut ends) ?? 0
+                    if end > 0 {
+                        p.push_text(from, i)
+                        p.push(.Html { text: MdSpan { start: i, end } })
+                    }
+                }
+                if end > 0 { from = end }
+                i = if end > 0 { end } else { i + 1 }
+            }
+            '\n' => {
+                // Two or more spaces before the line end are a line break
+                let end = i
+                while end > from && md_is_white(text[end - 1]) { end = end - 1 }
+                p.push_text(from, end)
+                p.push(.Break { hard: i - end >= 2 && text[i - 1] == ' ' && text[i - 2] == ' ' })
+                i = i + 1
+                from = i
+            }
+            ':' | '.' => {
+                // An address in the text of a link is only text
+                let link: Option<MdSpan> = if p.brackets.is_empty() { md_bare_link(text, from, i, mut name_end) } else { .None }
+                if link is .Some(address) {
+                    p.push_text(from, address.start)
+                    let start = decoded.len()
+                    if text[i] == '.' { decoded.push_bytes(b"http://") }
+                    let shown = decoded.len()
+                    decoded.push_bytes(address.of(text))
+                    p.push(md_autolink(decoded, start, shown))
+                    from = address.end
+                }
+                i = std.num.max(i + 1, from)
+            }
+            '@' => {
+                has_mail = true
+                i = i + 1
+            }
+            _ => i = i + 1
+        }
+    }
+    p.push_text(from, text.len)
+    p.match_runs(0)
+    p.write_events()
+    if has_mail { p.link_mail(text, mut decoded) }
+}
+
+priv fn MdInlines.push(mut p: MdInlines, event: MdInline) { p.tokens.push(.Event { event }) }
+
+priv fn MdInlines.push_text(mut p: MdInlines, start: u64, end: u64) {
+    if start < end { p.push(.Text { text: MdSpan { start, end } }) }
+}
+
+/// Add a `[` or `![`. It stays text if there is no target after its `]`.
+priv fn MdInlines.push_bracket(mut p: MdInlines, text: MdSpan, image: bool) {
+    p.brackets.push(MdBracket { at: text.end, image, token: p.tokens.len(), pending: p.pending.len() })
+    p.push(.Text { text })
+}
+
+/// End the link or the image that starts at the last open bracket. `at` is the position of the `]`, and the result is the
+/// position after the target. There is no result if the brackets are text.
+priv fn MdInlines.close_bracket(mut p: MdInlines, text: [u8], from: u64, at: u64, links: Map<str, MdTarget>, mut decoded: Vec<u8>) -> Option<u64> {
+    let .Some(b) = p.brackets.try_pop() else { return .None }
+    if !b.image && b.at <= p.last_link { return .None }
+    let .Some((target, end)) = md_link_target(text, MdSpan { start: b.at, end: at }, links, mut decoded) else { return .None }
+    p.push_text(from, at)
+    p.match_runs(b.pending)
+    if b.image {
+        p.tokens[b.token] = .Event { event: .Image { target } }
+        p.push(.EndImage)
+    } else {
+        p.tokens[b.token] = .Event { event: .Link { target } }
+        p.push(.EndLink)
+        p.last_link = at
+    }
+    .Some(end)
+}
+
+/// Add a run of `*`, `_`, or `~`. The result is false if the run is only text. `from` is the start of the text before the run.
+priv fn MdInlines.push_run(mut p: MdInlines, text: [u8], from: u64, run: MdSpan) -> bool {
+    let mark = text[run.start]
+    let before = if run.start == 0 { MdClass.Space } else { md_class(text, run.start - 1) }
+    let after = if run.end == text.len { MdClass.Space } else { md_class(text, run.end) }
+    let opens = after != .Space && (after != .Punctuation || before != .Other)
+    let closes = before != .Space && (before != .Punctuation || after != .Other)
+    // `_` in a word is text
+    let can_open = opens && (mark != '_' || !closes || before == .Punctuation)
+    let can_close = closes && (mark != '_' || !opens || after == .Punctuation)
+    if !can_open && !can_close || mark == '~' && run.len() > 2 { return false }
+    p.push_text(from, run.start)
+    p.pending.push(p.runs.len())
+    p.tokens.push(.Run { run: p.runs.len() })
+    p.runs.push(MdRun { mark, size: run.len(), can_open, can_close, rest: run, closes: MdSpan { start: 0, end: 0 }, opens: 0 })
+    true
+}
+
+/// Find the pairs in the runs `pending[first..]`. The method is from the CommonMark specification.
+priv fn MdInlines.match_runs(mut p: MdInlines, first: u64) {
+    let openers: Vec<u64> = []
+    // For each kind of closing run: the runs before this one do not match
+    let checked: [u64; 14] = [0; 14]
+    for k in first..p.pending.len() {
+        let id = p.pending[k]
+        p.runs[id].closes = MdSpan { start: p.pairs.len(), end: p.pairs.len() }
+        while p.runs[id].can_close && p.runs[id].rest.len() > 0 {
+            let run = p.runs[id]
+            let kind = md_run_kind(run)
+            let n = openers.len()
+            while n > 0 && openers[n - 1] >= checked[kind] && !md_runs_match(p.runs[openers[n - 1]], run) { n = n - 1 }
+            if n == 0 || openers[n - 1] < checked[kind] {
+                checked[kind] = id
+                break
+            }
+            let opener = openers[n - 1]
+            let size: u64 = if run.rest.len() > 1 && p.runs[opener].rest.len() > 1 { 2 } else { 1 }
+            let tag: MdTag = if run.mark == '~' { .Del } else if size == 2 { .Strong } else { .Em }
+            p.pairs.push(MdPair { tag, inner: p.runs[opener].opens })
+            p.runs[opener].opens = p.pairs.len()
+            p.runs[opener].rest.end = p.runs[opener].rest.end - size
+            p.runs[id].rest.start = run.rest.start + size
+            p.runs[id].closes.end = p.pairs.len()
+            openers.truncate(if p.runs[opener].rest.len() > 0 { n } else { n - 1 })
+        }
+        if p.runs[id].can_open && p.runs[id].rest.len() > 0 { openers.push(id) }
+    }
+    p.pending.truncate(first)
+}
+
+/// Two closing runs of the same kind match the same opening runs.
+priv fn md_run_kind(run: MdRun) -> u64 {
+    if run.mark == '~' { return 11 + run.size }
+    (if run.mark == '*' { 0 } else { 6 }) + run.size % 3 * 2 + (if run.can_open { 1 } else { 0 })
+}
+
+priv fn md_runs_match(opener: MdRun, closer: MdRun) -> bool {
+    if opener.mark != closer.mark { return false }
+    if opener.mark == '~' { return opener.size == closer.size }
+    // In `**a*b**`, the `*` in the middle is text
+    !(opener.can_close || closer.can_open) || closer.size % 3 == 0 || (opener.size + closer.size) % 3 != 0
+}
+
+/// Write `tokens` to `events`, with the pairs of each run.
+priv fn MdInlines.write_events(mut p: MdInlines) {
+    p.events.clear()
+    for token in p.tokens {
+        match token {
+            .Event { event: .Text { text } } => p.write_text(text)
+            .Event { event } => p.events.push(event)
+            .Run { run } => {
+                let r = p.runs[run]
+                for k in r.closes.start..r.closes.end { p.events.push(.Close { tag: p.pairs[k].tag }) }
+                if r.rest.len() > 0 { p.write_text(r.rest) }
+                let pair = r.opens
+                while pair > 0 {
+                    p.events.push(.Open { tag: p.pairs[pair - 1].tag })
+                    pair = p.pairs[pair - 1].inner
+                }
+            }
+        }
+    }
+}
+
+/// Add a text to `events`. It becomes one event with the text directly before it.
+priv fn MdInlines.write_text(mut p: MdInlines, text: MdSpan) {
+    let n = p.events.len()
+    if n > 0 && p.events[n - 1] is .Text { text: last } && last.end == text.start {
+        p.events[n - 1] = .Text { text: MdSpan { start: last.start, end: text.end } }
+    } else {
+        p.events.push(.Text { text })
+    }
+}
+
+/// Change the mail addresses in the text to links, as on GitHub. This comes after the emphasis, because `_` can be a part of an
+/// address.
+priv fn MdInlines.link_mail(mut p: MdInlines, text: [u8], mut decoded: Vec<u8>) {
+    let events = p.events.clone()
+    p.events.clear()
+    let i: u64 = 0
+    while i < events.len() {
+        // The text up to the next element
+        let first = i
+        let start = decoded.len()
+        while i < events.len() {
+            match events[i] {
+                .Text { text: span } => decoded.push_bytes(span.of(text))
+                .Decoded { text: span } => {
+                    let part = span.of(decoded.view_of()).to_vec()
+                    decoded.push_bytes(part)
+                }
+                _ => break
+            }
+            i = i + 1
+        }
+        let end = decoded.len()
+        let at = start
+        let from = start
+        while at < end {
+            at = std.bytes.find_byte(decoded.view_of(), at, end, '@')
+            if at == end { break }
+            if md_bare_mail(decoded.view_range(0, end), from, at) is .Some(mail) {
+                if from < mail.start { p.events.push(.Decoded { text: MdSpan { start: from, end: mail.start } }) }
+                let address = mail.of(decoded.view_of()).to_vec()
+                let url = decoded.len()
+                if !address.contains(':') { decoded.push_bytes(b"mailto:") }
+                let shown = decoded.len()
+                decoded.push_bytes(address)
+                p.events.push(md_autolink(decoded, url, shown))
+                from = mail.end
+                at = mail.end
+            } else {
+                at = at + 1
+            }
+        }
+        if from == start {
+            for k in first..i { p.events.push(events[k]) }
+        } else if from < end {
+            p.events.push(.Decoded { text: MdSpan { start: from, end } })
+        }
+        if i < events.len() {
+            p.events.push(events[i])
+            i = i + 1
+        }
+    }
+}
+
+/// The link whose address starts at `url` in `decoded`, and whose text starts at `text`. Both go to the end of `decoded`.
+priv fn md_autolink(decoded: Vec<u8>, url: u64, text: u64) -> MdInline {
+    .Autolink { url: MdSpan { start: url, end: decoded.len() }, text: MdSpan { start: text, end: decoded.len() } }
+}
+
+/// The kind of a character next to a run of `*` or `_`.
+@derive(Copy, Eq)
+priv enum MdClass { Space, Punctuation, Other }
+
+/// Control characters, format characters such as U+200B, line separators, and private characters. They are not punctuation, and
+/// they are not spaces.
+priv const MD_HIDDEN: [(u32, u32); 21] = [
+    (0x80, 0x9F), (0xAD, 0xAD), (0x600, 0x605), (0x61C, 0x61C), (0x6DD, 0x6DD), (0x70F, 0x70F), (0x890, 0x891), (0x8E2, 0x8E2),
+    (0x180E, 0x180E), (0x200B, 0x200F), (0x2028, 0x202E), (0x2060, 0x206F), (0xE000, 0xF8FF), (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD), (0x110CD, 0x110CD), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0x20000, 0x10FFFF),
+]
+
+/// The kind of the character that has the byte at `at`.
+priv fn md_class(text: [u8], at: u64) -> MdClass {
+    let b = text[at]
+    if b < 0x80u8 {
+        return if std.text.is_ascii_space(b) { .Space } else if is_md_punctuation(b) { .Punctuation } else { .Other }
+    }
+    let start = at
+    while start > 0 && (text[start] & 0xC0u8) == 0x80u8 { start = start - 1 }
+    let .Ok(decoded) = try { std.bytes.decode_utf8_at(text, start)? } else { return .Other }
+    let c = decoded.c
+    for (first, last) in MD_HIDDEN {
+        if c >= first && c <= last { return .Other }
+    }
+    if std.text.is_whitespace(c) { return .Space }
+    // Unicode has letters in circles as letters and as symbols. Here they are symbols.
+    let in_circle = c >= 0x24B6 && c <= 0x24E9 || c >= 0x1F130 && c <= 0x1F189
+    if !in_circle && (std.text.is_alphanumeric(c) || std.text.mark_kind(c) is .Some(_)) { return .Other }
+    .Punctuation
+}
+
+/// Finds the end of code spans in one text.
+pub struct MdCodeSpans {
+    /// The position of the last run of each number of backticks. The map is empty until a run has no end.
+    last: Map<u64, u64>,
+}
+
+pub fn MdCodeSpans.new() -> MdCodeSpans { MdCodeSpans { last: Map.new() } }
+
+/// The position after the code span that starts with `run` backticks at `at`.
+pub fn MdCodeSpans.end(mut c: MdCodeSpans, text: [u8], at: u64, run: u64) -> Option<u64> {
+    if !c.last.is_empty() && (c.last.lookup(run) ?? 0) <= at { return .None }
+    let i = at + run
+    while i < text.len {
+        i = std.bytes.find_byte(text, i, text.len, '`')
+        if i == text.len { break }
+        let length = md_run(text, i)
+        i = i + length
+        if length == run { return .Some(i) }
+    }
+    i = at
+    while i < text.len {
+        let length = md_run(text, i)
+        c.last.insert(length, i)
+        i = std.bytes.find_byte(text, i + length, text.len, '`')
+    }
+    .None
+}
+
+/// The text of a code span, without one space at its start and its end.
+priv fn md_code_text(text: [u8], span: MdSpan) -> MdSpan {
+    let s = span.of(text)
+    let has_spaces = s.len > 1 && (s[0] == ' ' || s[0] == '\n') && (s[s.len - 1] == ' ' || s[s.len - 1] == '\n')
+    if has_spaces {
+        for b in s {
+            if b != ' ' && b != '\n' { return MdSpan { start: span.start + 1, end: span.end - 1 } }
+        }
+    }
+    span
+}
+
+/// Finds the end of HTML elements in one text.
+priv struct MdEnds {
+    /// These ends are not in the rest of the text.
+    missing: Vec<str>,
+}
+
+/// The position after the next `end`.
+priv fn MdEnds.after(mut e: MdEnds, text: [u8], from: u64, end: str) -> Option<u64> {
+    if e.missing.contains(end) { return .None }
+    let at = std.bytes.find(text, from, text.len, std.bytes.of_str(end))
+    if at == text.len {
+        e.missing.push(end.clone())
+        return .None
+    }
+    .Some(at + end.len())
+}
+
+/// The end of the HTML tag or the HTML comment that starts at `at`.
+priv fn md_html_end(text: [u8], at: u64, mut ends: MdEnds) -> Option<u64> {
+    let rest = text[at..text.len]
+    if std.bytes.starts_with(rest, b"<!-->") { return .Some(at + 5) }
+    if std.bytes.starts_with(rest, b"<!--->") { return .Some(at + 6) }
+    if std.bytes.starts_with(rest, b"<!--") { return ends.after(text, at + 4, "-->") }
+    if std.bytes.starts_with(rest, b"<?") { return ends.after(text, at + 2, "?>") }
+    if std.bytes.starts_with(rest, b"<![CDATA[") { return ends.after(text, at + 9, "]]>") }
+    if std.bytes.starts_with(rest, b"<!") {
+        return if rest.len > 2 && std.text.is_ascii_alpha(rest[2]) { ends.after(text, at + 3, ">") } else { .None }
+    }
+    let closing = rest.len > 1 && rest[1] == '/'
+    let name = at + (if closing { 2 } else { 1 })
+    if name >= text.len || !std.text.is_ascii_alpha(text[name]) { return .None }
+    md_tag_end(text, md_tag_name_end(text, name), closing, mut ends)
+}
+
+priv fn md_tag_name_end(text: [u8], from: u64) -> u64 {
+    let i = from
+    while i < text.len && (std.text.is_ascii_alnum(text[i]) || text[i] == '-') { i = i + 1 }
+    i
+}
+
+/// The bytes that end an attribute value without quotation marks.
+priv const MD_VALUE_ENDS: std.bytes.ByteSet = std.bytes.ByteSet.of(b" \t\n\"'=<>`")
+
+/// The end of a tag. `at` is the end of its name.
+priv fn md_tag_end(text: [u8], at: u64, closing: bool, mut ends: MdEnds) -> Option<u64> {
+    let i = at
+    loop {
+        let next = md_skip_gap(text, i)
+        if next == text.len { return .None }
+        if text[next] == '>' { return .Some(next + 1) }
+        if closing { return .None }
+        if text[next] == '/' { return if next + 1 < text.len && text[next + 1] == '>' { .Some(next + 2) } else { .None } }
+        // An attribute: `name`, `name=value`, `name='value'`, or `name="value"`
+        if next == i || !(std.text.is_ascii_alpha(text[next]) || text[next] == '_' || text[next] == ':') { return .None }
+        i = next + 1
+        while i < text.len && (std.text.is_ascii_alnum(text[i]) || text[i] == '_' || text[i] == '.' || text[i] == ':' || text[i] == '-') { i = i + 1 }
+        let equals = md_skip_gap(text, i)
+        if equals == text.len || text[equals] != '=' { continue }
+        let value = md_skip_gap(text, equals + 1)
+        if value == text.len { return .None }
+        i = match text[value] {
+            '"' => ends.after(text, value + 1, "\"") ?? 0
+            '\'' => ends.after(text, value + 1, "'") ?? 0
+            _ => MD_VALUE_ENDS.find_first(text, value) ?? text.len
+        }
+        if i <= value { return .None }
+    }
+}
+
+/// The position after spaces and tabs, and after at most one line end. A line in `text` has no spaces at its start.
+priv fn md_skip_gap(text: [u8], from: u64) -> u64 {
+    let i = from
+    while i < text.len && md_is_space(text[i]) { i = i + 1 }
+    if i < text.len && text[i] == '\n' { i + 1 } else { i }
+}
+
+/// The elements of rule 6 for HTML blocks in the CommonMark specification.
+priv const MD_HTML_BLOCKS: [str; 62] = [
+    "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup", "dd",
+    "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset",
+    "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu",
+    "menuitem", "nav", "noframes", "ol", "optgroup", "option", "p", "param", "search", "section", "summary", "table", "tbody",
+    "td", "tfoot", "th", "thead", "title", "tr", "track", "ul",
+]
+
+/// The number of the rule in the CommonMark specification that starts an HTML block with this line, or 0. The line starts
+/// with `<`.
+pub fn md_html_starts(line: [u8]) -> u8 {
+    if std.bytes.starts_with(line, b"<!--") { return 2 }
+    if std.bytes.starts_with(line, b"<?") { return 3 }
+    if std.bytes.starts_with(line, b"<![CDATA[") { return 5 }
+    if std.bytes.starts_with(line, b"<!") { return if line.len > 2 && std.text.is_ascii_alpha(line[2]) { 4 } else { 0 } }
+    let closing = line.len > 1 && line[1] == '/'
+    let start: u64 = if closing { 2 } else { 1 }
+    if start >= line.len || !std.text.is_ascii_alpha(line[start]) { return 0 }
+    let end = md_tag_name_end(line, start)
+    let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(line[start..end]))
+    let name_ends = end == line.len || md_is_space(line[end]) || line[end] == '>'
+    if !closing && (name == "pre" || name == "script" || name == "style" || name == "textarea") { return if name_ends { 1 } else { 0 } }
+    if name_ends || std.bytes.starts_with(line[end..line.len], b"/>") {
+        for block in MD_HTML_BLOCKS {
+            if name == block { return 6 }
+        }
+    }
+    // Other tags start a block if they are alone on the line
+    let ends = MdEnds { missing: [] }
+    let after = md_tag_end(line, end, closing, mut ends) ?? 0
+    if after > 0 && md_is_blank(line[after..line.len]) { 7 } else { 0 }
+}
+
+/// True if the HTML block of `rule` ends with this line. The blocks of the rules 6 and 7 end before an empty line.
+pub fn md_html_closes(line: [u8], rule: u8) -> bool {
+    match rule {
+        1 => {
+            if std.bytes.find(line, 0, line.len, b"</") == line.len { return false }
+            let s = std.text.ascii_lower_str(std.text.from_utf8_lossy(line))
+            s.contains("</pre>") || s.contains("</script>") || s.contains("</style>") || s.contains("</textarea>")
+        }
+        2 => std.bytes.find(line, 0, line.len, b"-->") < line.len
+        3 => std.bytes.find(line, 0, line.len, b"?>") < line.len
+        4 => md_has(line, '>')
+        5 => std.bytes.find(line, 0, line.len, b"]]>") < line.len
+        _ => false
+    }
+}
+
+/// The target of a link or an image: `(/address "title")`, `[name]`, `[]`, or nothing after the text. `label` is the text
+/// between the brackets. The result also has the position after the target.
+priv fn md_link_target(text: [u8], label: MdSpan, links: Map<str, MdTarget>, mut decoded: Vec<u8>) -> Option<(MdTarget, u64)> {
+    let next = label.end + 1
+    if next < text.len && text[next] == '(' && md_inline_target(text, next, mut decoded) is .Some(found) { return .Some(found) }
+    if links.is_empty() { return .None }
+    let end = next
+    if next < text.len && text[next] == '[' {
+        if next + 1 < text.len && text[next + 1] == ']' {
+            end = next + 2
+        } else if md_label_end(text, next + 1) is .Some(last) {
+            let .Some(target) = links.get_cloned(md_label_key(text[next + 1..last])) else { return .None }
+            return .Some((target, last + 1))
+        }
+    }
+    if md_label_end(text, label.start) != .Some(label.end) { return .None }
+    let .Some(target) = links.get_cloned(md_label_key(label.of(text))) else { return .None }
+    .Some((target, end))
+}
+
+/// The target `(/address "title")`. `at` is the position of its `(`.
+priv fn md_inline_target(text: [u8], at: u64, mut decoded: Vec<u8>) -> Option<(MdTarget, u64)> {
+    let .Some((url, url_end)) = md_destination(text, md_skip_spaces(text, at + 1)) else { return .None }
+    let end = md_skip_spaces(text, url_end)
+    let title: Option<MdSpan> = if end > url_end { md_title(text, end) } else { .None }
+    if title is .Some(span) { end = md_skip_spaces(text, span.end + 1) }
+    if end >= text.len || text[end] != ')' { return .None }
+    .Some((md_target(text, url, title, mut decoded), end + 1))
+}
+
+priv fn md_skip_spaces(text: [u8], from: u64) -> u64 {
+    let i = from
+    while i < text.len && std.text.is_ascii_space(text[i]) { i = i + 1 }
+    i
+}
+
+/// Write the address and the title of a link to `decoded`.
+priv fn md_target(text: [u8], url: MdSpan, title: Option<MdSpan>, mut decoded: Vec<u8>) -> MdTarget {
+    let start = decoded.len()
+    push_md_decoded(mut decoded, url.of(text), true)
+    let end = decoded.len()
+    let target = MdTarget { url: MdSpan { start, end }, title: .None }
+    if title is .Some(span) {
+        push_md_decoded(mut decoded, span.of(text), true)
+        target.title = .Some(MdSpan { start: end, end: decoded.len() })
+    }
+    target
+}
+
+/// The address of a link, such as `/a` or `</a b>`, and the position after it.
+priv fn md_destination(text: [u8], at: u64) -> Option<(MdSpan, u64)> {
+    let angle = at < text.len && text[at] == '<'
+    let start = if angle { at + 1 } else { at }
+    let depth: u64 = 0
+    let i = start
+    while i < text.len {
+        let b = text[i]
+        if b == '\\' && i + 1 < text.len && is_md_punctuation(text[i + 1]) {
+            i = i + 2
+            continue
+        }
+        if angle {
+            if b == '>' { return .Some((MdSpan { start, end: i }, i + 1)) }
+            if b == '<' || b == '\n' { return .None }
+        } else if b == '(' {
+            // CommonMark lets a parser set a limit
+            if depth == 32 { return .None }
+            depth = depth + 1
+        } else if b == ')' {
+            if depth == 0 { break }
+            depth = depth - 1
+        } else if b <= ' ' || b == 0x7Fu8 {
+            break
+        }
+        i = i + 1
+    }
+    if angle || depth > 0 || at >= text.len { return .None }
+    .Some((MdSpan { start, end: i }, i))
+}
+
+/// The text of a title such as `"title"`, without its quotation marks.
+priv fn md_title(text: [u8], at: u64) -> Option<MdSpan> {
+    if at >= text.len || !(text[at] == '"' || text[at] == '\'' || text[at] == '(') { return .None }
+    let end: u8 = if text[at] == '(' { ')' } else { text[at] }
+    let i = at + 1
+    while i < text.len {
+        if text[i] == end { return .Some(MdSpan { start: at + 1, end: i }) }
+        if text[i] == '(' && end == ')' { return .None }
+        i = if text[i] == '\\' && i + 1 < text.len && is_md_punctuation(text[i + 1]) { i + 2 } else { i + 1 }
+    }
+    .None
+}
+
+/// Read the link definition `[name]: /address "title"` at the start of `text`. The result is the position after the definition.
+pub fn md_definition(text: [u8], mut links: Map<str, MdTarget>, mut decoded: Vec<u8>) -> Option<u64> {
+    let .Some(label_end) = md_label_end(text, 1) else { return .None }
+    if label_end + 1 >= text.len || text[label_end + 1] != ':' { return .None }
+    let start = md_skip_gap(text, label_end + 2)
+    let .Some((url, url_end)) = md_destination(text, start) else { return .None }
+    if url_end == start { return .None }
+    let line_end = md_line_end_after(text, url_end)
+    let end = line_end
+    let title_at = md_skip_gap(text, url_end)
+    let title: Option<MdSpan> = if title_at > url_end { md_title(text, title_at) } else { .None }
+    if title is .Some(span) {
+        end = md_line_end_after(text, span.end + 1)
+        if end == 0 {
+            // The text after the title shows that this is not a title. Then the definition must end before this line.
+            title = .None
+            end = line_end
+        }
+    }
+    if end == 0 { return .None }
+    let key = md_label_key(text[1..label_end])
+    if !links.contains(key) { links.insert(key, md_target(text, url, title, mut decoded)) }
+    .Some(end)
+}
+
+/// The position after the line end, if only spaces and tabs are before it. If not, the result is 0.
+priv fn md_line_end_after(text: [u8], from: u64) -> u64 {
+    let i = from
+    while i < text.len && md_is_space(text[i]) { i = i + 1 }
+    if i == text.len { i } else if text[i] == '\n' { i + 1 } else { 0 }
+}
+
+/// The position of the `]` after the name of a link. The name starts at `from`. It has text, no `[`, and at most 999 characters.
+priv fn md_label_end(text: [u8], from: u64) -> Option<u64> {
+    let count: u64 = 0
+    let i = from
+    while i < text.len && count < 1000 {
+        if text[i] == '[' { return .None }
+        if text[i] == ']' { return if md_trim(text, MdSpan { start: from, end: i }).len() > 0 { .Some(i) } else { .None } }
+        if (text[i] & 0xC0u8) != 0x80u8 { count = count + 1 }
+        if text[i] == '\\' && i + 1 < text.len && is_md_punctuation(text[i + 1]) {
+            count = count + 1
+            i = i + 1
+        }
+        i = i + 1
+    }
+    .None
+}
+
+/// The name of a link, in lowercase and with one space between its words.
+priv fn md_label_key(label: [u8]) -> str {
+    let trimmed = md_trim(label, MdSpan { start: 0, end: label.len }).of(label)
+    let s = std.text.from_utf8_lossy(trimmed)
+    let key = ""
+    for c in s.chars() {
+        if c == ' ' || c == '\t' || c == '\n' {
+            if !key.ends_with(" ") { key.push(" ") }
+        } else {
+            md_push_folded(mut key, c)
+        }
+    }
+    key
+}
+
+/// Add `c` to `key` without the difference between uppercase and lowercase.
+priv fn md_push_folded(mut key: str, c: std.text.Char) {
+    if c >= 0xDF {
+        for (from, to) in MD_FOLDS {
+            if c == from { key.push(to); return }
+        }
+    }
+    key.push_char(std.text.fold_char(c))
+}
+
+/// The characters that give two or three characters if the case does not matter: the rows with the status F in the file
+/// `CaseFolding.txt` of Unicode.
+priv const MD_FOLDS: [(u32, str); 104] = [
+    (0xDF, "ss"), (0x130, "i\u{307}"), (0x149, "\u{2BC}n"), (0x1F0, "j\u{30C}"), (0x390, "\u{3B9}\u{308}\u{301}"),
+    (0x3B0, "\u{3C5}\u{308}\u{301}"), (0x587, "\u{565}\u{582}"), (0x1E96, "h\u{331}"), (0x1E97, "t\u{308}"),
+    (0x1E98, "w\u{30A}"), (0x1E99, "y\u{30A}"), (0x1E9A, "a\u{2BE}"), (0x1E9E, "ss"), (0x1F50, "\u{3C5}\u{313}"),
+    (0x1F52, "\u{3C5}\u{313}\u{300}"), (0x1F54, "\u{3C5}\u{313}\u{301}"), (0x1F56, "\u{3C5}\u{313}\u{342}"),
+    (0x1F80, "\u{1F00}\u{3B9}"), (0x1F81, "\u{1F01}\u{3B9}"), (0x1F82, "\u{1F02}\u{3B9}"), (0x1F83, "\u{1F03}\u{3B9}"),
+    (0x1F84, "\u{1F04}\u{3B9}"), (0x1F85, "\u{1F05}\u{3B9}"), (0x1F86, "\u{1F06}\u{3B9}"), (0x1F87, "\u{1F07}\u{3B9}"),
+    (0x1F88, "\u{1F00}\u{3B9}"), (0x1F89, "\u{1F01}\u{3B9}"), (0x1F8A, "\u{1F02}\u{3B9}"), (0x1F8B, "\u{1F03}\u{3B9}"),
+    (0x1F8C, "\u{1F04}\u{3B9}"), (0x1F8D, "\u{1F05}\u{3B9}"), (0x1F8E, "\u{1F06}\u{3B9}"), (0x1F8F, "\u{1F07}\u{3B9}"),
+    (0x1F90, "\u{1F20}\u{3B9}"), (0x1F91, "\u{1F21}\u{3B9}"), (0x1F92, "\u{1F22}\u{3B9}"), (0x1F93, "\u{1F23}\u{3B9}"),
+    (0x1F94, "\u{1F24}\u{3B9}"), (0x1F95, "\u{1F25}\u{3B9}"), (0x1F96, "\u{1F26}\u{3B9}"), (0x1F97, "\u{1F27}\u{3B9}"),
+    (0x1F98, "\u{1F20}\u{3B9}"), (0x1F99, "\u{1F21}\u{3B9}"), (0x1F9A, "\u{1F22}\u{3B9}"), (0x1F9B, "\u{1F23}\u{3B9}"),
+    (0x1F9C, "\u{1F24}\u{3B9}"), (0x1F9D, "\u{1F25}\u{3B9}"), (0x1F9E, "\u{1F26}\u{3B9}"), (0x1F9F, "\u{1F27}\u{3B9}"),
+    (0x1FA0, "\u{1F60}\u{3B9}"), (0x1FA1, "\u{1F61}\u{3B9}"), (0x1FA2, "\u{1F62}\u{3B9}"), (0x1FA3, "\u{1F63}\u{3B9}"),
+    (0x1FA4, "\u{1F64}\u{3B9}"), (0x1FA5, "\u{1F65}\u{3B9}"), (0x1FA6, "\u{1F66}\u{3B9}"), (0x1FA7, "\u{1F67}\u{3B9}"),
+    (0x1FA8, "\u{1F60}\u{3B9}"), (0x1FA9, "\u{1F61}\u{3B9}"), (0x1FAA, "\u{1F62}\u{3B9}"), (0x1FAB, "\u{1F63}\u{3B9}"),
+    (0x1FAC, "\u{1F64}\u{3B9}"), (0x1FAD, "\u{1F65}\u{3B9}"), (0x1FAE, "\u{1F66}\u{3B9}"), (0x1FAF, "\u{1F67}\u{3B9}"),
+    (0x1FB2, "\u{1F70}\u{3B9}"), (0x1FB3, "\u{3B1}\u{3B9}"), (0x1FB4, "\u{3AC}\u{3B9}"), (0x1FB6, "\u{3B1}\u{342}"),
+    (0x1FB7, "\u{3B1}\u{342}\u{3B9}"), (0x1FBC, "\u{3B1}\u{3B9}"), (0x1FC2, "\u{1F74}\u{3B9}"), (0x1FC3, "\u{3B7}\u{3B9}"),
+    (0x1FC4, "\u{3AE}\u{3B9}"), (0x1FC6, "\u{3B7}\u{342}"), (0x1FC7, "\u{3B7}\u{342}\u{3B9}"), (0x1FCC, "\u{3B7}\u{3B9}"),
+    (0x1FD2, "\u{3B9}\u{308}\u{300}"), (0x1FD3, "\u{3B9}\u{308}\u{301}"), (0x1FD6, "\u{3B9}\u{342}"),
+    (0x1FD7, "\u{3B9}\u{308}\u{342}"), (0x1FE2, "\u{3C5}\u{308}\u{300}"), (0x1FE3, "\u{3C5}\u{308}\u{301}"),
+    (0x1FE4, "\u{3C1}\u{313}"), (0x1FE6, "\u{3C5}\u{342}"), (0x1FE7, "\u{3C5}\u{308}\u{342}"), (0x1FF2, "\u{1F7C}\u{3B9}"),
+    (0x1FF3, "\u{3C9}\u{3B9}"), (0x1FF4, "\u{3CE}\u{3B9}"), (0x1FF6, "\u{3C9}\u{342}"), (0x1FF7, "\u{3C9}\u{342}\u{3B9}"),
+    (0x1FFC, "\u{3C9}\u{3B9}"), (0xFB00, "ff"), (0xFB01, "fi"), (0xFB02, "fl"), (0xFB03, "ffi"), (0xFB04, "ffl"),
+    (0xFB05, "st"), (0xFB06, "st"), (0xFB13, "\u{574}\u{576}"), (0xFB14, "\u{574}\u{565}"), (0xFB15, "\u{574}\u{56B}"),
+    (0xFB16, "\u{57E}\u{576}"), (0xFB17, "\u{574}\u{56D}"),
+]
+
+/// The address without brackets that has its `://` or the first dot of its `www.` at `at`. The address starts at `from` or later.
+/// `name_end` is the end of the last name that this function read. The rules are from the specification of GitHub.
+priv fn md_bare_link(text: [u8], from: u64, at: u64, mut name_end: u64) -> Option<MdSpan> {
+    let www = text[at] == '.'
+    let start = at
+    if www {
+        // A `www.` in a wrong name has the same wrong end. Do not read this end again.
+        if at < name_end || !std.bytes.ends_with(text[from..at], b"www") { return .None }
+        start = at - 3
+    } else {
+        if !std.bytes.starts_with(text[at..text.len], b"://") { return .None }
+        while start > from && std.text.is_ascii_alpha(text[start - 1]) { start = start - 1 }
+        let known = false
+        for scheme in ["https", "http", "ftp"] { known = known || std.bytes.eq_ignore_ascii_case(text, start, at, scheme) }
+        if !known { return .None }
+    }
+    if start > 0 && !md_is_link_boundary(text[start - 1], www) { return .None }
+    let host = if www { at + 1 } else { at + 3 }
+    let end = host
+    while end < text.len && (md_is_host_byte(text[end]) || md_is_inner_dot(text, host, end) && md_is_host_byte(text[end + 1])) { end = end + 1 }
+    while end > host && text[end - 1] == '_' { end = end - 1 }
+    name_end = end
+    let name = text[host..end]
+    // After `www.`, the name must have a dot. The last two parts of a name can have no `_`.
+    if name.len == 0 || name[name.len - 1] == '.' || (www && !md_has(name, '.')) { return .None }
+    let last_dot = std.bytes.rfind_byte(name, '.') ?? 0
+    let part = std.bytes.rfind_byte(name[0..last_dot], '.') ?? 0
+    if md_has(name[part..name.len], '_') { return .None }
+    .Some(MdSpan { start, end: md_bare_link_end(text, end) })
+}
+
+priv fn md_is_link_boundary(b: u8, www: bool) -> bool {
+    md_is_white(b) || b == '*' || b == '_' || b == '~' || b == '(' || (!www && (b == '"' || b == '\'' || b == '<'))
+}
+
+/// True if the byte at `at` is a dot that is not at the start of the name and not at the end of the text.
+priv fn md_is_inner_dot(text: [u8], start: u64, at: u64) -> bool { text[at] == '.' && at > start && at + 1 < text.len }
+
+/// White space as in the specification of GitHub: also U+000B.
+priv fn md_is_white(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
+
+priv fn md_is_host_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b >= 0x80u8 }
+
+/// The end of an address without brackets. The address goes to the next space or `<`. Punctuation at its end, a `)` without a
+/// `(`, and a part such as `&copy;` are not in the address.
+priv fn md_bare_link_end(text: [u8], host_end: u64) -> u64 {
+    let end = host_end
+    let open: u64 = 0
+    let closed: u64 = 0
+    while end < text.len && !md_is_white(text[end]) && text[end] != '<' {
+        if text[end] == '(' { open = open + 1 }
+        if text[end] == ')' { closed = closed + 1 }
+        end = end + 1
+    }
+    while end > host_end {
+        match text[end - 1] {
+            '?' | '!' | '.' | ',' | ':' | '*' | '_' | '~' | '"' | '\'' => end = end - 1
+            ')' if closed > open => {
+                closed = closed - 1
+                end = end - 1
+            }
+            ';' => {
+                let name = end - 1
+                while name > host_end && std.text.is_ascii_alnum(text[name - 1]) { name = name - 1 }
+                if name == host_end || name == end - 1 || text[name - 1] != '&' { break }
+                end = name - 1
+            }
+            _ => break
+        }
+    }
+    end
+}
+
+/// The end of a link in angle brackets, such as `<https://a.io>` or `<me@a.io>`.
+priv fn md_angle_link_end(text: [u8], at: u64) -> Option<u64> {
+    let end = std.bytes.find_byte2(text, at + 1, text.len, '<', '>')
+    if end == text.len || text[end] == '<' { return .None }
+    let address = text[at + 1..end]
+    if md_is_absolute_url(address) || md_is_mail(address) { .Some(end + 1) } else { .None }
+}
+
+/// True for a scheme of 2 to 32 characters, `:`, and text without spaces.
+priv fn md_is_absolute_url(s: [u8]) -> bool {
+    let colon = std.bytes.find_byte(s, 0, s.len, ':')
+    if colon < 2 || colon > 32 || colon == s.len || !std.text.is_ascii_alpha(s[0]) { return false }
+    for b in s[0..colon] {
+        if !std.text.is_ascii_alnum(b) && b != '+' && b != '.' && b != '-' { return false }
+    }
+    for b in s[colon..s.len] {
+        if b <= ' ' || b == 0x7Fu8 { return false }
+    }
+    true
+}
+
+/// The bytes before the `@` of a mail address in the HTML specification.
+priv const MD_MAIL_BYTES: std.bytes.ByteSet =
+    std.bytes.ByteSet.of(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.!#$%&'*+/=?^_`{|}~-")
+
+/// True for a mail address as in the HTML specification.
+priv fn md_is_mail(s: [u8]) -> bool {
+    let at = std.bytes.find_byte(s, 0, s.len, '@')
+    if at == 0 || at == s.len || MD_MAIL_BYTES.find_first_not(s[0..at], 0) is .Some(_) { return false }
+    let from = at + 1
+    while from <= s.len {
+        let end = std.bytes.find_byte(s, from, s.len, '.')
+        let part = s[from..end]
+        if part.len == 0 || part.len > 63 || part[0] == '-' || part[part.len - 1] == '-' { return false }
+        for b in part {
+            if !std.text.is_ascii_alnum(b) && b != '-' { return false }
+        }
+        from = end + 1
+    }
+    true
+}
+
+/// The mail address that has its `@` at `at`. It starts at `from` or later. `mailto:` or `xmpp:` before the address is a part of
+/// it. The rules are from the specification of GitHub.
+priv fn md_bare_mail(text: [u8], from: u64, at: u64) -> Option<MdSpan> {
+    let start = at
+    while start > from && (std.text.is_ascii_alnum(text[start - 1]) || text[start - 1] == '.' || text[start - 1] == '+' || text[start - 1] == '-' || text[start - 1] == '_') { start = start - 1 }
+    let end = at + 1
+    while end < text.len && (md_is_mail_host_byte(text[end]) || md_is_inner_dot(text, at + 1, end) && md_is_mail_host_byte(text[end + 1])) { end = end + 1 }
+    if start == at || !md_has(text[at + 1..end], '.') || !std.text.is_ascii_alnum(text[end - 1]) { return .None }
+    for scheme in ["mailto:", "xmpp:"] {
+        let n = scheme.len()
+        if start - from < n || !std.bytes.starts_with(text[start - n..start], std.bytes.of_str(scheme)) { continue }
+        if start - n > from && std.text.is_ascii_alnum(text[start - n - 1]) { continue }
+        if n == 5 && end < text.len && text[end] == '/' {
+            // The resource of a chat address, such as `xmpp:me@a.io/phone`
+            end = end + 1
+            while end < text.len && (std.text.is_ascii_alnum(text[end]) || text[end] == '@' || text[end] == '.' && end + 1 < text.len && std.text.is_ascii_alnum(text[end + 1])) { end = end + 1 }
+        }
+        return .Some(MdSpan { start: start - n, end })
+    }
+    .Some(MdSpan { start, end })
+}
+
+priv fn md_is_mail_host_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '-' || b == '_' }

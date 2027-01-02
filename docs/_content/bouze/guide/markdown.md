@@ -3,7 +3,7 @@ title: Markdown
 description: CommonMark, GFM tables, alerts, custom asides, synced tabs, footnotes, relative link rewriting, and live examples rendered by Bouze.
 ---
 
-Bouze renders Markdown through Blood's native `md` package combined with built-in preprocessing extensions (`markdown/render.blood`). Every example on this page is rendered live during the build of this site.
+Bouze has its own Markdown parser for CommonMark and the extensions of GitHub. `markdown/render.blood` adds the other extensions. Every example on this page is rendered live during the build of this site.
 
 ## Configuration
 

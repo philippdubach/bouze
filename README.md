@@ -14,7 +14,7 @@ A pure-[Blood](https://github.com/anomalyco/blood) rewrite of [Douze](https://gi
 
 **Reusable package:** [`pkg/liquid`](pkg/liquid/README.md) — standalone, zero-dependency, zero-capability (`caps: []`) Liquid template engine in pure Blood.
 
-Zero C/FFI dependencies — compiled to a single native executable built entirely on Blood's standard library (`std.tasks.PoolTasks`, `std.sys.Fs`, `std.sys.Net`) and first-party pure-Blood packages (`yaml`, `md`, `toml`, `csv`, `xml`, `html`, `regex`, `zip`, `mermaid`, `math.tex`), with full TextMate syntax highlighting (`tm-grammars`, `tm-themes`, and Blood's `source.blood`).
+Zero C/FFI dependencies — compiled to a single native executable built entirely on Blood's standard library (`std.tasks.PoolTasks`, `std.sys.Fs`, `std.sys.Net`) and first-party pure-Blood packages (`yaml`, `toml`, `csv`, `xml`, `html`, `regex`, `zip`, `mermaid`, `math.tex`), with full TextMate syntax highlighting (`tm-grammars`, `tm-themes`, and Blood's `source.blood`).
 
 ## Install
 

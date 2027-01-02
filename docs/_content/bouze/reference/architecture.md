@@ -7,7 +7,7 @@ Bouze is a standalone Blood package (`package.blood`) organized as a flat `bouze
 
 ## Package dependencies
 
-Bouze depends exclusively on 10 official Blood ecosystem packages plus its own embedded zero-capability [`pkg/liquid`](https://github.com/sebastienros/bouze/tree/main/pkg/liquid) package declared in [`package.blood`](https://github.com/sebastienros/bouze/blob/main/package.blood):
+Bouze depends exclusively on 9 official Blood ecosystem packages plus its own embedded zero-capability [`pkg/liquid`](https://github.com/sebastienros/bouze/tree/main/pkg/liquid) package declared in [`package.blood`](https://github.com/sebastienros/bouze/blob/main/package.blood):
 
 | Package | Role in Bouze |
 | --- | --- |
@@ -15,7 +15,6 @@ Bouze depends exclusively on 10 official Blood ecosystem packages plus its own e
 | `yaml` | Parses `bouze.yml`, YAML front matter, site/folder data, chart specs, and `check-code` validation. |
 | `toml` | Parses `+++` TOML front matter, `.toml` data files, and `check-code` validation. |
 | `csv` | Parses `.csv` and `.tsv` site data tables into arrays of row objects. |
-| `md` | CommonMark + GFM Markdown rendering engine. |
 | `html` | HTML utilities and entity handling. |
 | `xml` | XML scanning and escaping for XML data files, sitemaps, and RSS/Atom feeds. |
 | `regex` | Pure-Blood PCRE engine powering TextMate grammar tokenization and inline code markers. |
@@ -60,6 +59,9 @@ bouze/
 │   ├── eval.blood          # Composable liquid.Host layers (ScopeSet resolver, _includes cache, clock)
 │   └── filters.blood       # Site filters (navigation, taxonomy, TOC, excerpt, reading_time, feeds)
 ├── markdown/
+│   ├── blocks.blood        # Markdown parser: paragraphs, lists, tables, and other blocks
+│   ├── inlines.blood       # Markdown parser: links, emphasis, and other elements in the text of a block
+│   ├── html.blood          # HTML of the parsed Markdown
 │   ├── render.blood        # Markdown preprocessor (alerts, asides, tabs, math, fences, links)
 │   ├── graphviz.blood      # Pure-Blood DOT layout & SVG emitter
 │   ├── charts.blood        # Declarative YAML bar/line/area chart SVG emitter
