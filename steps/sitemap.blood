@@ -104,7 +104,7 @@ pub fn run_sitemap_step_groups(
     }
 
     if emit_robots && has_sitemap && !has_robots {
-        let robots_txt = "User-agent: *\nAllow: /\n\nSitemap: $site_root$out_path\n"
+        let robots_txt = "User-agent: *\nAllow: /\n\nSitemap: $site_root${encode_url_path(out_path)}\n"
         outputs.push(VirtualFile.from_text("/robots.txt", "", robots_txt, Metadata.new("/"), .None))
     }
 
@@ -678,7 +678,7 @@ test "a site with more than 50,000 pages gets an index and more than one sitemap
         for (file, count) in [("map-1.xml", 50000u64), ("map-2.xml", 1u64)] {
             assert std.sys.Fs.read_text("$root/_site/all pages/$file")?.split("<url>").len() == count + 1
         }
-        assert std.sys.Fs.read_text("$root/_site/robots.txt")?.contains("\nSitemap: https://example.com/all pages/map.xml\n")
+        assert std.sys.Fs.read_text("$root/_site/robots.txt")?.contains("\nSitemap: https://example.com/all%20pages/map.xml\n")
     }
 }
 
