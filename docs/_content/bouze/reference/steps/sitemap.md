@@ -24,9 +24,10 @@ The step emits only its generated files, so [write](write.md) must depend on bot
   - 404 pages (`*/404.html` and `<output-dir>/404/index.html`)
   - Pages whose output path matches `skip`
   - Pages with `sitemap: false` in their front matter or in the data of their folder. `sitemap: true` or a [mapping](#values-of-a-page) in a page wins over the `false` of its folder.
-  - Pages where `noindex: true` resolves through metadata scopes
-  - Pages whose `robots` metadata contains `noindex` or `none` (case-insensitive)
-  - Pages with a non-empty `redirect` key in their own metadata
+  - Pages with `noindex: true`
+  - Pages with the rule `noindex` or `none` in `robots`, for example `robots: noindex, follow` or `robots: [nofollow, none]`
+  - Pages with a `redirect`
+- Reads `noindex`, `robots`, `redirect`, and the dates in the front matter of a page, and then in the data of its folder.
 - Preserves any existing `sitemap.xml` (at `with.output`) or `/robots.txt` already present in the incoming files rather than overwriting them.
 - When `with.robots` is not `false`, a sitemap exists, and no `/robots.txt` already exists, emits `/robots.txt`:
 
@@ -42,10 +43,10 @@ Sitemap: https://example.com/sitemap.xml
 For each page, `<lastmod>` is the first valid date in this list:
 
 1. `lastmod` in the [mapping `sitemap`](#values-of-a-page) of the page or of its folder
-2. `lastmod` in the front matter
-3. `updated` in the front matter
+2. `lastmod` in the front matter or in the data of the folder
+3. `updated` in the front matter or in the data of the folder
 4. `page.updated` (set by [git](git.md))
-5. `date` in the front matter
+5. `date` in the front matter or in the data of the folder
 
 `page.date` (filesystem modification time) is intentionally ignored so CI checkouts do not mark every page as modified on every build. Pure UTC dates at `00:00:00` emit `YYYY-MM-DD`; full timestamps emit RFC 3339 UTC (`YYYY-MM-DDTHH:MM:SSZ`).
 

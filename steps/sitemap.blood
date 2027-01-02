@@ -63,27 +63,18 @@ pub fn run_sitemap_step_groups(
         let entries: Vec<SitemapEntry> = []
         let errors: Vec<str> = []
         let not_found_idx = "${folder}404/index.html"
+        let folders = sitemap_folders(scopes)
         for dep_i in dep_indices {
             for f in step_files[dep_i] {
                 if !f.path.ends_with(".html") { continue }
                 if !f.path.starts_with(folder) { continue }
                 if f.path.ends_with("/404.html") || f.path == not_found_idx { continue }
                 if !skip.is_empty() && skip.is_match(f.path) { continue }
-                let values = page_sitemap_values(scopes, f.metadata)
-                if values == .Bool(false) { continue }
-                if scopes.resolve_bool(f.metadata, "noindex") == .Some(true) { continue }
-                if f.metadata.has_own("redirect") {
-                    if f.metadata.get_own("redirect") is .Some(.Str(r)) && !r.is_empty() { continue }
-                }
-                if scopes.has_non_null(f.metadata, "robots") {
-                    if scopes.resolve(f.metadata, "robots", .None) is .Some(.Str(rb)) {
-                        let low = to_ascii_lower(rb)
-                        if low.contains("noindex") || low.contains("none") { continue }
-                    }
-                }
+                let values = page_value(folders, f.metadata, "sitemap")
+                if values == .Bool(false) || is_hidden_page(folders, f.metadata) { continue }
 
                 let loc = "$site_root${encode_url_path(normalize_url(f.path))}"
-                let entry = SitemapEntry { loc, lastmod: resolve_sitemap_lastmod(f.metadata), changefreq: "", priority: "" }
+                let entry = SitemapEntry { loc, lastmod: page_lastmod(folders, f.metadata), changefreq: "", priority: "" }
                 if !values.is_null() && values != .Bool(true) {
                     set_sitemap_values(mut entry, values, "'sitemap' of '${f.name()}'", mut errors)
                 }
@@ -109,12 +100,69 @@ pub fn run_sitemap_step_groups(
     StepResult.files_only(move outputs)
 }
 
-/// The value of `sitemap` in a page, or else in the data of its folder.
-priv fn page_sitemap_values(scopes: ScopeSet, meta: Metadata) -> Node {
-    if meta.get_own("sitemap") is .Some(own) {
+/// The data of the folders that have a value for the sitemap.
+priv fn sitemap_folders(scopes: ScopeSet) -> Vec<FolderScope> {
+    let folders: Vec<FolderScope> = []
+    for f in scopes.folders {
+        for key in ["sitemap", "noindex", "redirect", "robots", "lastmod", "updated", "date"] {
+            if f.values.obj_has(key) {
+                folders.push(f.clone())
+                break
+            }
+        }
+    }
+    folders
+}
+
+/// The value of `key` in the front matter of a page, or else in the data of its folder. The site data has no values for
+/// a page: `_data/sitemap.yml` has a different use.
+priv fn page_value(folders: Vec<FolderScope>, meta: Metadata, key: str) -> Node {
+    if meta.get_own(key) is .Some(own) {
         return own
     }
-    find_folder_val(scopes.folders, meta.directory, "sitemap") ?? .Null
+    find_folder_val(folders, meta.directory, key) ?? .Null
+}
+
+/// True for a page that search engines must not show, and for a page that only sends its readers to another address.
+priv fn is_hidden_page(folders: Vec<FolderScope>, meta: Metadata) -> bool {
+    if page_value(folders, meta, "noindex") == .Bool(true) { return true }
+    if page_value(folders, meta, "redirect") is .Str(address) && !address.is_empty() { return true }
+    match page_value(folders, meta, "robots") {
+        .Str(rules) => has_noindex(rules)
+        .List(items) => {
+            for item in items {
+                if item is .Str(rules) && has_noindex(rules) { return true }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+/// True if a text such as `noarchive, noindex` has the rule `noindex` or `none`.
+priv fn has_noindex(rules: str) -> bool {
+    let low = to_ascii_lower(rules)
+    if low.contains("noindex") { return true }
+    let after_colon = false
+    for word in std.text.split_whitespace(low.replace(",", " ")) {
+        // In `max-image-preview: none`, the word is a value
+        if word == "none" && !after_colon { return true }
+        after_colon = word.ends_with(":")
+    }
+    false
+}
+
+/// The date of the last change of a page, or an empty text. `page.date` is not in the list, because it is the time of the
+/// checkout on a build server.
+priv fn page_lastmod(folders: Vec<FolderScope>, meta: Metadata) -> str {
+    for key in ["lastmod", "updated", "page.updated", "date"] {
+        let value = page_value(folders, meta, key)
+        if key == "page.updated" && meta.own.obj_get_borrowed("page") is .Some(page) {
+            value = page.obj_get("updated") ?? .Null
+        }
+        if value.as_date() is .Some(date) { return format_sitemap_dt(date) }
+    }
+    ""
 }
 
 /// Set the values of an entry from a mapping. `place` is the name of the mapping in the errors.
@@ -180,44 +228,6 @@ priv fn sitemap_xml(entries: Vec<SitemapEntry>) -> str {
     out.to_str() ?? ""
 }
 
-/// Resolve lastmod from `lastmod`, `updated`, `page.updated`, or `date` without cloning `page` objects.
-priv fn resolve_sitemap_lastmod(meta: Metadata) -> str {
-    let .Obj(entries) = meta.own else { return "" }
-    let lastmod_dt: Option<DateTimeOffset> = .None
-    let updated_dt: Option<DateTimeOffset> = .None
-    let page_upd_dt: Option<DateTimeOffset> = .None
-    let date_dt: Option<DateTimeOffset> = .None
-    for e in entries {
-        match e.key {
-            "lastmod" => {
-                if e.value.as_date() is .Some(dt) { lastmod_dt = .Some(dt) }
-            }
-            "updated" => {
-                if e.value.as_date() is .Some(dt) { updated_dt = .Some(dt) }
-            }
-            "page" => {
-                if e.value is .Obj(p_entries) {
-                    for pe in p_entries {
-                        if pe.key == "updated" {
-                            if pe.value.as_date() is .Some(dt) { page_upd_dt = .Some(dt) }
-                            break
-                        }
-                    }
-                }
-            }
-            "date" => {
-                if e.value.as_date() is .Some(dt) { date_dt = .Some(dt) }
-            }
-            _ => {}
-        }
-    }
-    if lastmod_dt is .Some(dt) { return format_sitemap_dt(dt) }
-    if updated_dt is .Some(dt) { return format_sitemap_dt(dt) }
-    if page_upd_dt is .Some(dt) { return format_sitemap_dt(dt) }
-    if date_dt is .Some(dt) { return format_sitemap_dt(dt) }
-    ""
-}
-
 priv fn format_sitemap_dt(dt: DateTimeOffset) -> str {
     let utc = DateTimeOffset.from_unix(dt.unix_sec, 0i32)
     let c = utc.to_civil()
@@ -245,6 +255,7 @@ test "the option skip and the value of sitemap leave pages out" {
             ("_content/internal/b.html", "---\nsitemap: true\n---\nIn the sitemap"),
             ("_content/internal/c.html", "---\nsitemap: {}\n---\nIn the sitemap"),
             ("_content/internal/d.html", "---\nsitemap:\n---\nIn the sitemap"),
+            ("_content/internal/e.html", "---\nsitemap: true\nnoindex: true\n---\nNot in the sitemap"),
         ] {
             std.sys.write_text("$root/$file", text)?
         }
@@ -299,6 +310,50 @@ test "the values of a page in the sitemap come from its front matter or from its
         for (name, _, values) in pages {
             assert text.contains("<url><loc>https://example.com/$name/</loc>$values</url>\n")
         }
+    }
+}
+
+test "the front matter of a page or the data of its folder gives the date and hides the page" {
+    let scopes = ScopeSet.empty()
+    for (folder, values) in [("/docs/", "updated: 2026-02-02"), ("/old/", "robots: noindex"), ("/moved/", "redirect: /new/"), ("/hidden/", "noindex: true"), ("/dated/", "lastmod: 2026-06-06"), ("/", "date: 2020-01-01")] {
+        scopes.add_folders([FolderScope { directory: folder.clone(), values: parse_yaml(values)? }])
+    }
+    // A data file with the name of a key has no value for a page
+    scopes.add_site("redirect.yml", parse_yaml("{ redirect: /x/, robots: none, noindex: true, lastmod: 2026-01-01 }")?)
+    for (page, lastmod, hidden) in [
+        ("/ | lastmod: 2026-03-01\nupdated: 2025-01-01\ndate: 2024-01-01", "2026-03-01", false),
+        ("/ | updated: 2025-01-01T10:20:30+02:00\ndate: 2024-01-01", "2025-01-01T08:20:30Z", false),
+        ("/ | page: { updated: 2026-04-04, date: 2026-05-05 }\ndate: 2024-01-01", "2026-04-04", false),
+        ("/ | date: 2024-01-01T09:00:00", "2024-01-01T09:00:00Z", false),
+        ("/ | lastmod: someday\ndate: 2024-01-01", "2024-01-01", false),
+        ("/ | date: '12:30'", "", false),
+        ("/ | title: x", "2020-01-01", false),
+        ("/docs/a/ | date: 2024-01-01", "2026-02-02", false),
+        ("/docs/ | { lastmod: 2026-03-01, updated: 2025-01-01 }", "2026-03-01", false),
+        ("/docs/ | { updated: , date: 2024-01-01 }", "2024-01-01", false),
+        ("/ | noindex: true", "2020-01-01", true),
+        ("/ | noindex: 'true'", "2020-01-01", false),
+        ("/ | redirect: /new/", "2020-01-01", true),
+        ("/ | redirect: ''", "2020-01-01", false),
+        ("/ | robots: 'follow, NoIndex'", "2020-01-01", true),
+        ("/ | robots: nofollow,none", "2020-01-01", true),
+        ("/ | robots: [nofollow, NONE]", "2020-01-01", true),
+        ("/ | robots: noindex nofollow", "2020-01-01", true),
+        ("/ | robots: nofollow none", "2020-01-01", true),
+        ("/ | robots: 'nofollow, max-image-preview:none'", "2020-01-01", false),
+        ("/ | robots: 'max-image-preview: none, nofollow'", "2020-01-01", false),
+        ("/ | robots: 'max-image-preview: large, none'", "2020-01-01", true),
+        ("/ | robots: [1, nofollow]", "2020-01-01", false),
+        ("/old/ | title: x", "2020-01-01", true),
+        ("/old/ | robots: index", "2020-01-01", false),
+        ("/moved/a/ | title: x", "2020-01-01", true),
+        ("/hidden/ | title: x", "2020-01-01", true),
+        ("/dated/ | title: x", "2026-06-06", false),
+    ] {
+        let parts = page.split(" | ")
+        let folders = sitemap_folders(scopes)
+        let meta = Metadata.with_own(parse_yaml(parts[1])?, parts[0])
+        std.r#test.assert_eq_str(page, "${page_lastmod(folders, meta)} ${is_hidden_page(folders, meta)}", "$lastmod $hidden")
     }
 }
 
