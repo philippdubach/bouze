@@ -72,6 +72,23 @@ sitemap:
 
 If a page and its folder each have a mapping, Bouze uses only the mapping of the page. An unknown key or an incorrect value stops the build. Bouze does not check the values of a page that is not in the sitemap.
 
+### Entries from data
+
+The file `_data/sitemap.yml` changes entries and adds entries. It is a list of addresses, or of mappings with a `url` and the values of the table above:
+
+```yaml title="_data/sitemap.yml"
+- url: /pricing/
+  lastmod: 2026-03-01
+- url: /files/guide.pdf
+- /app/
+```
+
+If `url` is the address of a page in the sitemap, the item changes the values of this page. All other items are new entries. You can also add a page that `skip` or `sitemap: false` leaves out.
+
+A `url` is a path, such as `/app/`, or a complete address, such as `https://example.com/app/`. A `?` starts the query.
+
+If the site uses other data with the name `sitemap`, rename that file. Bouze reads each text of a list as an address. Data that is not a list of addresses stops the build.
+
 ## Options
 
 | Option | Type | Default | Meaning |
@@ -87,9 +104,10 @@ error: step 'sitemap' needs 'site.url' to write absolute sitemap URLs
 error: 'skip' of step 'sitemap' must be a string or list of strings
 error: sitemap: 'priority' in 'sitemap' of '/_content/pricing.md' must be a number from 0 to 1
 error: sitemap: unknown key 'freq' in 'sitemap' of '/_content/pricing.md'; expected 'lastmod', 'changefreq' or 'priority'
+error: sitemap: item 2 of the site data 'sitemap' has no 'url'
 ```
 
-The step checks all pages before it stops the build. The error shows the first 10 messages.
+The step checks all pages and all items before it stops the build. The error shows the first 10 messages.
 
 ## Example
 

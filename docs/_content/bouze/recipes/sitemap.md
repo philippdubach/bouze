@@ -96,6 +96,16 @@ sitemap:
 
 To set the same values for all pages of a folder, write the key `sitemap` in the data file of the folder.
 
+## Files and other addresses
+
+The sitemap contains only HTML pages. To add a PDF file or an application on the same host, write a list in `_data/sitemap.yml`:
+
+```yaml title="_data/sitemap.yml"
+- /files/guide.pdf
+- url: /app/
+  changefreq: daily
+```
+
 ## Related
 
 - [`sitemap` step reference](../reference/steps/sitemap.md)

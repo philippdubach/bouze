@@ -81,6 +81,7 @@ pub fn run_sitemap_step_groups(
                 entries.push(move entry)
             }
         }
+        add_sitemap_data(mut entries, site_sitemap_data(scopes), site_root, mut errors)
         if !errors.is_empty() {
             fail err("sitemap: ${first_messages(distinct_strs(errors), "error(s)")}")
         }
@@ -208,6 +209,75 @@ priv fn priority_text(value: f64) -> str {
     let end = text.len()
     while end > 3 && text.byte(end - 1) == '0' { end = end - 1 }
     text[0..end].clone()
+}
+
+/// The site data `sitemap`, which comes from `_data/sitemap.yml`. An empty file gives `.Null`.
+priv fn site_sitemap_data(scopes: ScopeSet) -> Node {
+    for s in scopes.site {
+        if s.values.obj_get("sitemap") is .Some(data) { return data }
+    }
+    .Null
+}
+
+/// Change and add entries with the site data `sitemap`: a list of addresses, or of mappings with a `url` and values.
+priv fn add_sitemap_data(mut entries: Vec<SitemapEntry>, data: Node, site_root: str, mut errors: Vec<str>) {
+    if data.is_null() { return }
+    let .List(items) = data else {
+        errors.push("the site data 'sitemap' must be a list of urls, or of mappings with a 'url'")
+        return
+    }
+    let positions: Map<str, u64> = Map.new()
+    for i in 0..entries.len() {
+        positions.insert(entries[i].loc.clone(), i)
+    }
+    for i in 0..items.len() {
+        let (url, values) = match items[i] {
+            .Str(s) => (s.clone(), Node.empty_obj())
+            item => (if item.obj_get("url") is .Some(.Str(s)) { s } else { "" }, item.clone())
+        }
+        if url.is_empty() {
+            errors.push("item ${i + 1} of the site data 'sitemap' has no 'url'")
+            continue
+        }
+        let .Some(loc) = sitemap_item_loc(site_root, url) else {
+            errors.push("the 'url' of item ${i + 1} of the site data 'sitemap' must be a path, such as '/a/', or a complete address, such as 'https://example.com/a/', not '$url'")
+            continue
+        }
+        let at = positions.lookup(loc) ?? entries.len()
+        if at == entries.len() {
+            positions.insert(loc.clone(), at)
+            entries.push(SitemapEntry { loc, lastmod: "", changefreq: "", priority: "" })
+        }
+        values.obj_remove("url")
+        set_sitemap_values(mut entries[at], values, "'$url' of the site data 'sitemap'", mut errors)
+    }
+}
+
+/// The complete address for the `url` of an item: a path, or an address with `http://` or `https://`.
+priv fn sitemap_item_loc(site_root: str, url: str) -> Option<str> {
+    if has_url_scheme(url) { return web_address(url) }
+    if url.starts_with("//") { return .None }
+    let slash = if url.starts_with("/") { "" } else { "/" }
+    .Some("$site_root${sitemap_path("$slash$url")}")
+}
+
+/// The path of an address with percent codes, then its query and its fragment. `/a/index.html?b` is the page `/a/?b`.
+priv fn sitemap_path(address: str) -> str {
+    let end = std.text.skip_bytes(address, 0) { b => b != '?' && b != '#' }
+    encode_url("${normalize_url(address[0..end].clone())}${address[end..address.len()]}")
+}
+
+/// An address with percent codes in its path. There is no result without `http://` or `https://` and a correct host.
+priv fn web_address(url: str) -> Option<str> {
+    let low = to_ascii_lower(url)
+    let start: u64 = if low.starts_with("http://") { 7 } else if low.starts_with("https://") { 8 } else { return .None }
+    let end = std.text.skip_bytes(url, start) { b => b > ' ' && b != '\\' && b != '/' && b != '?' && b != '#' }
+    // `std.url.parse` removes tabs and spaces, and it reads `\` as `/`. Such an address is not correct here.
+    if end < url.len() && (url.byte(end) <= ' ' || url.byte(end) == '\\') { return .None }
+    let parsed: Option<std.url.Url> = try { std.url.parse(url[0..end].clone())? }
+    if parsed is .None { return .None }
+    let slash = if end < url.len() && url.byte(end) == '/' { "" } else { "/" }
+    .Some("${url[0..end]}${sitemap_path("$slash${url[end..url.len()]}")}")
 }
 
 /// The XML of the entries.
@@ -426,3 +496,92 @@ test "an incorrect value of sitemap stops the build, and the error names the pag
         assert try { run_build(opts)? } is .Err(b) && b.msg == "$first$others\n... and 4 more error(s)"
     }
 }
+
+test "the site data sitemap changes and adds entries" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-sitemap-data")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/_content")?
+        std.sys.Fs.make_dir_all("$root/_data")?
+        for (file, text) in [
+            ("bouze.yml", "site: { url: 'https://example.com/docs' }\n"),
+            ("_content/two words.html", "---\ndate: 2026-01-02\nsitemap: { changefreq: daily, priority: 0.5 }\n---\nText"),
+            ("_content/r&d.html", "Text"),
+            ("_content/off.html", "---\nsitemap: false\n---\nText"),
+        ] {
+            std.sys.write_text("$root/$file", text)?
+        }
+        let start = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
+        let rd = "<url><loc>https://example.com/docs/r&amp;d/</loc></url>\n"
+        let words = "<url><loc>https://example.com/docs/two%20words/</loc><lastmod>2026-01-02</lastmod><changefreq>daily</changefreq><priority>0.5</priority></url>\n"
+        for (data, entries) in [
+            ("", "$rd$words"),
+            ("# no entries\r\n", "$rd$words"),
+            ("[]", "$rd$words"),
+            ("- /off/\r\n- url: /files/my guide.pdf\r\n  lastmod: 2026-03-01\r\n- url: /off/\r\n  priority: 0.1\r\n", "<url><loc>https://example.com/docs/files/my%20guide.pdf</loc><lastmod>2026-03-01</lastmod></url>\n<url><loc>https://example.com/docs/off/</loc><priority>0.1</priority></url>\n$rd$words"),
+            ("- { url: /two%20words/, priority: 1 }\n- { url: /two words/index.html, lastmod: 2026-05-05 }\n", "$rd<url><loc>https://example.com/docs/two%20words/</loc><lastmod>2026-05-05</lastmod><changefreq>daily</changefreq><priority>1.0</priority></url>\n"),
+            ("- https://example.com/app/?a=1&b=ü\n- { url: /r&d/, changefreq: never }\n", "<url><loc>https://example.com/app/?a=1&amp;b=%C3%BC</loc></url>\n<url><loc>https://example.com/docs/r&amp;d/</loc><changefreq>never</changefreq></url>\n$words"),
+        ] {
+            std.sys.write_text("$root/_data/sitemap.yml", data)?
+            let opts = BuildOptions.default()
+            opts.source_dir = root.clone()
+            opts.quiet = true
+            let _ = run_build(opts)?
+            assert std.sys.Fs.read_text("$root/_site/sitemap.xml")? == "$start$entries</urlset>\n"
+        }
+    }
+}
+
+test "a wrong item of the site data sitemap gives an error" {
+    for (data, error) in [
+        ("a: 1", "the site data 'sitemap' must be a list of urls, or of mappings with a 'url'"),
+        ("no", "the site data 'sitemap' must be a list of urls, or of mappings with a 'url'"),
+        ("- /a/\n- { lastmod: 2026-03-01 }", "item 2 of the site data 'sitemap' has no 'url'"),
+        ("- ''\n- 5\n- { url: }", "item 1 of the site data 'sitemap' has no 'url'\nitem 2 of the site data 'sitemap' has no 'url'\nitem 3 of the site data 'sitemap' has no 'url'"),
+        ("- /a/\n- url: mailto:a", "the 'url' of item 2 of the site data 'sitemap' must be a path, such as '/a/', or a complete address, such as 'https://example.com/a/', not 'mailto:a'"),
+        ("- { url: a/, priority: 2, title: A }", "'priority' in 'a/' of the site data 'sitemap' must be a number from 0 to 1\nunknown key 'title' in 'a/' of the site data 'sitemap'; expected 'lastmod', 'changefreq' or 'priority'"),
+    ] {
+        let entries: Vec<SitemapEntry> = []
+        let errors: Vec<str> = []
+        add_sitemap_data(mut entries, parse_yaml(data)?, "https://example.com", mut errors)
+        assert std.text.join(errors, "\n") == error
+    }
+}
+
+test "an item of the site data sitemap is a path or a complete address" {
+    for (url, address) in [
+        ("/a/index.html", "https://example.com/a/"),
+        ("/index.html", "https://example.com/"),
+        ("files/a b.pdf", "https://example.com/files/a%20b.pdf"),
+        ("/caf%c3%a9/?q=a%20b&x=1", "https://example.com/caf%C3%A9/?q=a%20b&x=1"),
+        ("/100%", "https://example.com/100%25"),
+        ("/50%off/", "https://example.com/50%25off/"),
+        ("?tab=1", "https://example.com/?tab=1"),
+        ("/a/index.html?b=/index.html", "https://example.com/a/?b=/index.html"),
+        ("/app/#/index.html", "https://example.com/app/#/index.html"),
+        ("https://other.example.com/a/index.html#/index.html", "https://other.example.com/a/#/index.html"),
+        ("https://other.example.com", "https://other.example.com/"),
+        ("http://other.example.com:81?a=/b", "http://other.example.com:81/?a=/b"),
+        ("https://other.example.com#a", "https://other.example.com/#a"),
+        ("HTTPS://ü.example.com/ü/index.html", "HTTPS://ü.example.com/%C3%BC/"),
+        ("//host/a/", ""),
+        ("mailto:a", ""),
+        ("ftp://host/a", ""),
+        ("https://", ""),
+        ("https:///a/", ""),
+        ("https:/a/", ""),
+        ("https://?q=1", ""),
+        ("https://#a", ""),
+        ("https://:80/a", ""),
+        ("https://user@/a", ""),
+        ("https://a b/", ""),
+        ("https://example.com /a", ""),
+        ("https://exam\tple.com/a", ""),
+        ("https://example.com\n/a", ""),
+        ("https://example.com\\a", ""),
+    ] {
+        std.r#test.assert_eq_str(url, sitemap_item_loc("https://example.com", url) ?? "", address)
+    }
+}
+

@@ -127,6 +127,7 @@ Set on HTML pages by [links](steps/links.md):
 - **`site`** — `site.url` from `bouze.yml`, merged with any `_data/site.{yml,yaml,json,toml}` file (`site.title`, `site.description`, `site.language`, `site.author`, etc.).
 - **`sidebar`** — navigation list loaded from `_data/sidebar.yml` (or folder data) and queried with the [`nav_*` filters](liquid.md#navigation-filters).
 - **`taxonomies`** — optional `_data/taxonomies.yml` mapping `taxonomies.<key>.<name>` to display labels, custom slugs, and extra fields used by [`group_by`](liquid.md#group_by), [`term`](liquid.md#term), [`feed`](liquid.md#feed), and `pagination.by`.
+- **`sitemap`** — optional list in `_data/sitemap.yml` with [values and more entries](steps/sitemap.md#entries-from-data) for `sitemap.xml`.
 - **Any other `_data/` file** — exposed at the top level by its path relative to `_data/` without extension (for example `_data/meta.yml` → `meta`, `_data/people.yml` → `people`).
 
 ## Keys steps read

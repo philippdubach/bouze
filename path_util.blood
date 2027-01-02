@@ -233,12 +233,30 @@ pub fn normalize_url(url: str) -> str {
     }
 }
 
+/// Percent-encode the characters that an address cannot contain. The percent codes in `url` stay, with capital letters:
+/// `%c3` and `%C3` are the same code.
+pub fn encode_url(url: str) -> str {
+    percent_encode(url, "\"<>[\\]^`{|}", true)
+}
+
 /// The address of a file path. In a path, `%`, `#`, and `?` are parts of a name, so they get percent codes too.
 pub fn encode_url_path(path: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(path.len() + 16)
-    for i in 0..path.len() {
-        let b = path.byte(i)
-        if std.text.is_ascii_alnum(b) || (b > ' ' && b < 127u8 && !"%\"<>[\\]^`{|}#?".contains(path[i..i + 1])) {
+    percent_encode(path, "\"<>[\\]^`{|}#?", false)
+}
+
+/// Percent-encode spaces, control characters, letters that are not ASCII, and the characters of `special`.
+/// The percent codes in `s` stay only if `keep_codes` is true.
+priv fn percent_encode(s: str, special: str, keep_codes: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    let code_end: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if keep_codes && b == '%' && i + 2 < s.len() && std.text.is_ascii_hexdigit(s.byte(i + 1)) && std.text.is_ascii_hexdigit(s.byte(i + 2)) {
+            code_end = i + 3
+        }
+        if i < code_end {
+            out.push_byte(std.text.ascii_upper(b))
+        } else if std.text.is_ascii_alnum(b) || (b > ' ' && b < 127u8 && b != '%' && !special.contains(s[i..i + 1])) {
             out.push_byte(b)
         } else {
             out.push_byte('%')
@@ -246,7 +264,7 @@ pub fn encode_url_path(path: str) -> str {
             out.push_byte(std.enc.hex_digit_in(b.to_u64() & 15, .Upper))
         }
     }
-    out.to_str() ?? path.clone()
+    out.to_str() ?? s.clone()
 }
 
 priv fn hex_val(b: u8) -> Option<u8> {
@@ -383,6 +401,7 @@ test "percent codes in addresses" {
         assert encode_url_path(path) == address
         assert url_percent_decode(address) == path
     }
+    assert encode_url("/a b%20c%c3%A9?d=é#%") == "/a%20b%20c%C3%A9?d=%C3%A9#%25"
     assert url_percent_decode("/%c3%a9") == "/é"
     for text in ["%", "%2", "%zz", "100%", "%FF", "%C3 %A9"] {
         assert url_percent_decode(text) == text
