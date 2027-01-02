@@ -163,20 +163,30 @@ pub struct BuildContext {
     pub redirect_prefixes: Vec<str>,
 }
 
-pub fn BuildContext.load_include(ctx: BuildContext, name: str) -> Option<str> {
+/// Key in `ctx.includes` for the name of an include. A name without an extension can be a `.liquid` or an `.html` file.
+priv fn BuildContext.find_include(ctx: BuildContext, name: str) -> Option<str> {
     let clean = if name.starts_with("/") { name[1..name.len()].clone() } else { name.clone() }
-    if ctx.includes.lookup(clean) is .Some(t) {
-        return .Some(t)
+    if ctx.includes.contains(clean) {
+        return .Some(clean)
     }
     if vpath_ext(clean).is_empty() {
-        if ctx.includes.lookup("$clean.liquid") is .Some(t) {
-            return .Some(t)
-        }
-        if ctx.includes.lookup("$clean.html") is .Some(t) {
-            return .Some(t)
+        for key in ["$clean.liquid", "$clean.html"] {
+            if ctx.includes.contains(key) {
+                return .Some(key.clone())
+            }
         }
     }
     .None
+}
+
+pub fn BuildContext.load_include(ctx: BuildContext, name: str) -> Option<str> {
+    let .Some(key) = ctx.find_include(name) else { return .None }
+    ctx.includes.lookup(key)
+}
+
+/// Path of an include or a layout in the site, for example `/_includes/base.html`.
+pub fn BuildContext.include_path(ctx: BuildContext, name: str) -> str {
+    "${ctx.site.includes_folder}${ctx.find_include(name) ?? name}"
 }
 
 pub fn BuildContext.find_parsed_include_idx(ctx: BuildContext, name: str) -> Option<u64> {

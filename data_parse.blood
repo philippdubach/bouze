@@ -1,12 +1,12 @@
 namespace bouze
 
 /// Parse a YAML document into a Douze Node using Blood's `yaml` package.
-pub fn parse_yaml(text: str) -> Node fails { BouzeError } {
+pub fn parse_yaml(text: str) -> Node fails { TextError } {
     if text.trim().is_empty() {
         return .Null
     }
     let doc = try { yaml.Doc.parse(text)? } catch {
-        e => fail err("yaml(${e.line},${e.col}): ${e.msg}")
+        e => fail TextError { line: e.line, col: e.col, msg: e.msg }
     }
     let .Some(root) = doc.root_id() else {
         return .Null
@@ -14,9 +14,9 @@ pub fn parse_yaml(text: str) -> Node fails { BouzeError } {
     yaml_node_to_node(doc, root, 0)?
 }
 
-priv fn yaml_node_to_node(doc: yaml.Doc, id: yaml.NodeId, depth: u64) -> Node fails { BouzeError } {
+priv fn yaml_node_to_node(doc: yaml.Doc, id: yaml.NodeId, depth: u64) -> Node fails { TextError } {
     if depth > 64 {
-        fail err("yaml nesting limit exceeded")
+        fail TextError { line: 0, col: 0, msg: "yaml nesting limit exceeded" }
     }
     match doc.kind(id) {
         .Doc => {
@@ -192,11 +192,40 @@ priv fn is_plain_float(s: str) -> bool {
 }
 
 /// Parse JSON into a Douze Node using `std.json.decode<std.json.Value>`.
-pub fn parse_json(text: str) -> Node fails { BouzeError } {
+pub fn parse_json(text: str) -> Node fails { TextError } {
     let val = try { std.json.decode<std.json.Value>(text)? } catch {
-        e => fail err("json error: $e")
+        e => fail error_at(text, e.at, json_error_text(text, e))
     }
     json_val_to_node(val)
+}
+
+/// Text for an error of the JSON decoder, for example `expected a value, found '}'`.
+priv fn json_error_text(text: str, e: std.json.Bad) -> str {
+    let wants_value = e.expected == "str" || e.expected == "a JSON value"
+    if wants_value && !(e.found is .End) && text.byte(e.at) == '"' {
+        return "the string has a character or an escape that JSON does not permit"
+    }
+    let expected = match e.expected {
+        "str" => "a string"
+        "a JSON value" => "a value"
+        "the end of the input" => "the end of the file"
+        other => other.replace("`", "'")
+    }
+    let found = if e.found is .End {
+        "the end of the file"
+    } else {
+        "'${first_char(text[e.at..text.len()])}'"
+    }
+    "expected $expected, found $found"
+}
+
+/// First character of a text.
+priv fn first_char(text: str) -> view str {
+    let end: u64 = 1
+    while end < text.len() && text.byte(end) & 0xC0 == 0x80 {
+        end = end + 1
+    }
+    text[0..end]
 }
 
 priv fn json_val_to_node(v: std.json.Value) -> Node {
@@ -240,9 +269,9 @@ priv fn json_val_to_node(v: std.json.Value) -> Node {
 }
 
 /// Parse TOML into a Douze Node using Blood's `toml` package.
-pub fn parse_toml(text: str) -> Node fails { BouzeError } {
+pub fn parse_toml(text: str) -> Node fails { TextError } {
     let val = try { toml.parse(text)? } catch {
-        e => fail err("toml error: $e")
+        e => fail TextError { line: e.line, col: e.col, msg: e.msg }
     }
     toml_val_to_node(val)
 }
@@ -282,7 +311,7 @@ priv fn toml_val_to_node(v: toml.Value) -> Node {
 
 /// Parse CSV/TSV into an array of row objects (first row = headers), matching Douze's CsvHelper.
 /// It skips lines without characters.
-pub fn parse_csv(text: str, delimiter: u8) -> Node fails { BouzeError } {
+pub fn parse_csv(text: str, delimiter: u8) -> Node fails { TextError } {
     let opts = csv.Options { delimiter, strict_quotes: true, ..csv.Options.rfc4180() }
     let cur = csv.Cursor.new(0, 1)
     let rec = csv.OwnedRecord.new()
@@ -292,7 +321,7 @@ pub fn parse_csv(text: str, delimiter: u8) -> Node fails { BouzeError } {
     let first = true
     loop {
         let next = try { cur.next_record(data, opts, mut rec)? } catch {
-            e => fail err("csv error: $e")
+            e => fail csv_error(text, e)
         }
         let .Some(_) = next else { break }
         if rec.raw().is_empty() { continue }
@@ -326,8 +355,20 @@ pub fn parse_csv(text: str, delimiter: u8) -> Node fails { BouzeError } {
     .List(move rows)
 }
 
+priv fn csv_error(text: str, e: csv.Error) -> TextError {
+    let (offset, msg) = match e {
+        .UnclosedQuote { offset, .. } => (offset, "the field has no closing quote")
+        .BareQuote { offset, .. } => (offset, "a field that contains a quote must start with a quote")
+        .TrailingAfterQuote { offset, .. } => (offset, "the field has text after its closing quote")
+        .FieldTooLarge { offset, .. } => (offset, "the field is too large")
+        .TooManyFields { offset, .. } => (offset, "the row has too many fields")
+    }
+    // The first byte of the text has the offset 1
+    error_at(text, offset - 1, msg)
+}
+
 /// Parse XML into a Node object tree. Each start tag must have an end tag with the same name.
-pub fn parse_xml(text: str) -> Node fails { BouzeError } {
+pub fn parse_xml(text: str) -> Node fails { TextError } {
     let sc = xml.Scanner.new()
     sc.push(std.bytes.of_str(text))
     sc.finish()
@@ -337,7 +378,7 @@ pub fn parse_xml(text: str) -> Node fails { BouzeError } {
     let root: Option<Node> = .None
     loop {
         let step = try { sc.next()? } catch {
-            e => fail err("xml error: $e")
+            e => fail xml_error(text, e)
         }
         match step {
             .Eof | .NeedMore => break
@@ -372,13 +413,13 @@ pub fn parse_xml(text: str) -> Node fails { BouzeError } {
                     .EndTag => {
                         let .Some(start) = stack_tags.try_pop() else {
                             let end_name = std.text.from_utf8_lossy(token.qualified(buf))
-                            fail xml_error(text, token.start, "the end tag '</$end_name>' has no start tag")
+                            fail error_at(text, token.start, "the end tag '</$end_name>' has no start tag")
                         }
                         if start.qualified(buf) != token.qualified(buf) {
                             let start_name = std.text.from_utf8_lossy(start.qualified(buf))
                             let end_name = std.text.from_utf8_lossy(token.qualified(buf))
                             let (start_line, _) = line_col(text, start.start)
-                            fail xml_error(text, token.start, "the end tag '</$end_name>' does not match the start tag '<$start_name>' on line $start_line")
+                            fail error_at(text, token.start, "the end tag '</$end_name>' does not match the start tag '<$start_name>' on line $start_line")
                         }
                         let name = std.text.from_utf8_lossy(start.local(buf))
                         let elem = try { stack_nodes.pop()? } catch { _ => Node.empty_obj() }
@@ -401,15 +442,35 @@ pub fn parse_xml(text: str) -> Node fails { BouzeError } {
     }
     if stack_tags.try_pop() is .Some(start) {
         let start_name = std.text.from_utf8_lossy(start.qualified(sc.buffer()))
-        fail xml_error(text, start.start, "the start tag '<$start_name>' has no end tag")
+        fail error_at(text, start.start, "the start tag '<$start_name>' has no end tag")
     }
     root ?? .Null
 }
 
-/// Error at the byte offset `at` of an XML text, with the line and the column.
-priv fn xml_error(text: str, at: u64, msg: str) -> BouzeError {
+priv fn xml_error(text: str, e: xml.Error) -> TextError {
+    let (at, msg) = match e {
+        .Malformed { at, fault } => (at, match fault {
+            .MissingName => "expected a name"
+            .BadName => "the name has an incorrect character"
+            .MissingEquals => "expected '=' after the name of the attribute"
+            .MissingQuote => "the value of the attribute must be in quotes"
+            .BadAttribute => "the attribute is not correct"
+            .BadMarkup => "expected '>'"
+            .InvalidComment => "a comment must not contain '--'"
+            .InvalidPi => "the processing instruction is not correct"
+            .UnexpectedCdataEnd => "']]>' is only correct at the end of a CDATA section"
+            .InvalidUtf8 | .InvalidChar => "the character is not correct in XML"
+        })
+        .Truncated { at } => (at, "the file ends before the end of this tag or comment")
+        .TooLarge { at, .. } | .TooManyAttributes { at, .. } | .WrongState { at } => (at, "the tag or the text is too large")
+    }
+    error_at(text, at, msg)
+}
+
+/// Error at a byte offset of a text.
+priv fn error_at(text: str, at: u64, msg: str) -> TextError {
     let (line, col) = line_col(text, at)
-    err("xml($line,$col): $msg")
+    TextError { line, col, msg: msg.clone() }
 }
 
 /// Line and column of a byte offset in a text. Both start at 1. The column counts characters.
@@ -460,7 +521,7 @@ priv fn without_bom(text: str) -> view str {
 }
 
 /// Parse a data file according to its virtual path extension.
-pub fn parse_data_file(vpath: str, raw: str) -> Node fails { BouzeError } {
+pub fn parse_data_file(vpath: str, raw: str) -> Node fails { TextError } {
     let text = without_bom(raw)
     let ext = to_ascii_lower(vpath_ext(vpath))
     match ext {
@@ -470,7 +531,11 @@ pub fn parse_data_file(vpath: str, raw: str) -> Node fails { BouzeError } {
         ".csv" => parse_csv(text, ',')?
         ".tsv" => parse_csv(text, '\t')?
         ".xml" => parse_xml(text)?
-        _ => fail err("unsupported data file extension '$ext' for '$vpath'")
+        _ => fail TextError {
+            line: 0,
+            col: 0,
+            msg: "unsupported data file extension '$ext'; expected '.yml', '.yaml', '.json', '.toml', '.csv', '.tsv' or '.xml'",
+        }
     }
 }
 
@@ -480,8 +545,8 @@ pub struct FrontMatterResult {
     pub has_frontmatter: bool,
 }
 
-/// Split YAML (`---`) or TOML (`+++`) front matter from a file's content.
-pub fn split_frontmatter(raw: str) -> FrontMatterResult fails { BouzeError } {
+/// Split YAML (`---`) or TOML (`+++`) front matter from a file's content. An error has the line of the file.
+pub fn split_frontmatter(raw: str) -> FrontMatterResult fails { TextError } {
     let text = without_bom(raw).to_owned()
     let delim_byte: u8 = 0u8
     let is_toml = false
@@ -538,17 +603,29 @@ pub fn split_frontmatter(raw: str) -> FrontMatterResult fails { BouzeError } {
         if is_close {
             let fm_text = text[fm_start..line_start].clone()
             let body = text[next_pos..text.len()].clone()
-            let parsed = if fm_text.trim().is_empty() {
-                Node.empty_obj()
-            } else if is_toml {
-                parse_toml(fm_text)?
-            } else {
-                parse_yaml(fm_text)?
+            let parsed = try {
+                if fm_text.trim().is_empty() {
+                    Node.empty_obj()
+                } else if is_toml {
+                    parse_toml(fm_text)?
+                } else {
+                    parse_yaml(fm_text)?
+                }
+            } catch {
+                // `fm_text` starts on line 2 of the file
+                e => fail TextError { line: if e.line > 0 { e.line + 1 } else { 0 }, ..e }
             }
             let data = match parsed {
                 .Obj(_) => move parsed
                 .Null => Node.empty_obj()
-                _ => fail err("front matter must be a mapping")
+                _ => {
+                    // Empty lines and comments can be before the value
+                    let lines = fm_text.split("\n")
+                    let first: u64 = 0
+                    while first + 1 < lines.len() && (lines[first].trim().is_empty() || lines[first].trim().starts_with("#")) { first = first + 1 }
+                    let col = lines[first].len() - lines[first].trim_start().len() + 1
+                    fail TextError { line: first + 2, col, msg: "front matter must be a mapping" }
+                }
             }
             return FrontMatterResult { data, body, has_frontmatter: true }
         }
@@ -630,13 +707,43 @@ test "an empty line in a CSV file is not a row" {
 test "each start tag in an XML file needs an end tag with the same name" {
     assert parse_xml("<x:a>\r\n  <b/><b>1</b ></x:a>")?.to_json() == "{\"a\":{\"b\":[{},\"1\"]}}"
     for (text, msg) in [
-        ("<a><b></a>", "xml(1,7): the end tag '</a>' does not match the start tag '<b>' on line 1"),
-        ("<a>\r\n  <é>\r\n  ü</É>\r\n</a>", "xml(3,4): the end tag '</É>' does not match the start tag '<é>' on line 2"),
-        ("<x:a></y:a>", "xml(1,6): the end tag '</y:a>' does not match the start tag '<x:a>' on line 1"),
-        ("<a>\n  <b>\n  </b>", "xml(1,1): the start tag '<a>' has no end tag"),
-        ("<a></a>\n</b>", "xml(2,1): the end tag '</b>' has no start tag"),
+        ("<a><b></a>", "a.xml(1,7): the end tag '</a>' does not match the start tag '<b>' on line 1"),
+        ("<a>\r\n  <é>\r\n  ü</É>\r\n</a>", "a.xml(3,4): the end tag '</É>' does not match the start tag '<é>' on line 2"),
+        ("<x:a></y:a>", "a.xml(1,6): the end tag '</y:a>' does not match the start tag '<x:a>' on line 1"),
+        ("<a>\n  <b>\n  </b>", "a.xml(1,1): the start tag '<a>' has no end tag"),
+        ("<a></a>\n</b>", "a.xml(2,1): the end tag '</b>' has no start tag"),
     ] {
         let r = try { parse_xml(text)? }
-        assert r is .Err(e) && e.msg == msg
+        assert r is .Err(e) && e.in_file("a.xml") == msg
+    }
+}
+
+test "an error in a data file has a line and a column" {
+    for (path, text, msg) in [
+        ("a.yml", "a: [1,\nb: 2\n", "a.yml(2,1): flow continuation line not indented enough"),
+        ("a.yml", "a: 1\r\nü: b: c\r\n", "a.yml(2,5): mapping values are not allowed in this context"),
+        ("a.json", "{\n  \"a\": }\n", "a.json(2,8): expected a value, found '}'"),
+        ("a.json", "{\r\n  \"ä\": 1 \"b\": 2 }", "a.json(2,10): expected ',' or '}', found '\"'"),
+        ("a.json", "{ \"a\": 1, }", "a.json(1,11): expected a string, found '}'"),
+        ("a.json", "{ ä: 1 }", "a.json(1,3): expected a string, found 'ä'"),
+        ("a.json", "[1\n", "a.json(2,1): expected ',' or ']', found the end of the file"),
+        ("a.json", "[1] 2", "a.json(1,5): expected the end of the file, found '2'"),
+        ("a.json", "[\"a\\x\"]", "a.json(1,2): the string has a character or an escape that JSON does not permit"),
+        ("a.json", "[1, \"a\nb\"]", "a.json(1,5): the string has a character or an escape that JSON does not permit"),
+        ("a.json", "[1,\n\"a]", "a.json(2,1): expected a value, found the end of the file"),
+        ("a.json", "", "a.json(1,1): expected a value, found the end of the file"),
+        ("a.toml", "a = 1\nb = \n", "a.toml(2,5): expected a value"),
+        ("a.csv", "a,b\n\"x,y\n", "a.csv(2,1): the field has no closing quote"),
+        ("a.csv", "a,b\r\nü,x\"y\r\n", "a.csv(2,4): a field that contains a quote must start with a quote"),
+        ("a.tsv", "a\tb\n\"x\"y\t1\n", "a.tsv(2,4): the field has text after its closing quote"),
+        ("a.xml", "<a>\n  <b c=d/>\n</a>", "a.xml(2,8): the value of the attribute must be in quotes"),
+        ("a.xml", "<a>\n  <b", "a.xml(2,3): the file ends before the end of this tag or comment"),
+        ("a.txt", "a", "a.txt: unsupported data file extension '.txt'; expected '.yml', '.yaml', '.json', '.toml', '.csv', '.tsv' or '.xml'"),
+    ] {
+        let found = match try { parse_data_file(path, text)? } {
+            .Ok(data) => data.to_json()
+            .Err(e) => e.in_file(path)
+        }
+        std.r#test.assert_eq_str(text, found, msg)
     }
 }

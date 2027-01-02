@@ -8,3 +8,56 @@ pub struct BouzeError {
 pub fn err(msg: str) -> BouzeError {
     BouzeError { msg: msg.clone() }
 }
+
+/// Error in a text. Lines and columns start at 1. The value 0 means that the position is not known.
+@derive(Eq, Show)
+pub struct TextError {
+    pub line: u64,
+    pub col: u64,
+    pub msg: str,
+}
+
+/// Message with the position in the file that contains the text, for example `/_data/a.yml(2,1): expected a value`.
+pub fn TextError.in_file(e: TextError, path: str) -> str {
+    "${file_place(path, e.line, e.col)}: ${e.msg}"
+}
+
+/// Text for a position in a file: `path(line,col)`, `path(line)` if `col` is 0, or `path` if `line` is 0.
+pub fn file_place(path: str, line: u64, col: u64) -> str {
+    if line == 0 {
+        path.clone()
+    } else if col == 0 {
+        "$path($line)"
+    } else {
+        "$path($line,$col)"
+    }
+}
+
+test "an error shows the step, the file, and the line" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("bouze-errors")?
+        defer { let _ = try { dir.close()? } }
+        let cases: Vec<(Vec<(str, str)>, str)> = [
+            ([("_data/a b.yml", "a: [1,\nb: 2\n")], "data: /_data/a b.yml(2,1): flow continuation line not indented enough"),
+            ([("_content/p.md", "---\r\ntitle: a\r\nb: c: d\r\n---\r\n")], "frontmatter: /_content/p.md(3,5): mapping values are not allowed in this context"),
+            ([("_content/p.md", "+++\na = 1\nb =\n+++\n")], "frontmatter: /_content/p.md(3,4): expected a value"),
+            ([("_content/p.md", "---\n- a\n---\n")], "frontmatter: /_content/p.md(2,1): front matter must be a mapping"),
+            ([("_content/p.md", "---\r\n# b\r\n\r\n  - a\r\n---\r\n")], "frontmatter: /_content/p.md(4,3): front matter must be a mapping"),
+            ([("_content/p.md", "---\nlayout: base\n---\n"), ("_includes/base.html", "---\na: b: c\n---\n")], "layout: /_includes/base.html(2,5): mapping values are not allowed in this context"),
+            ([("_includes/shortcodes/card.html", "---\na: b: c\n---\n")], "/_includes/shortcodes/card.html(2,5): mapping values are not allowed in this context"),
+        ]
+        for i in 0..cases.len() {
+            let opts = BuildOptions.default()
+            opts.source_dir = "${dir.path()}/$i"
+            opts.output_dir = "${opts.source_dir}/_site"
+            opts.quiet = true
+            for (path, text) in cases[i].0 {
+                let file = "${opts.source_dir}/$path"
+                std.sys.Fs.make_dir_all(vpath_get_dir(file))?
+                std.sys.write_text(file, text)?
+            }
+            let r = try { run_build(opts.clone())? }
+            assert r is .Err(e) && e.msg == cases[i].1
+        }
+    }
+}

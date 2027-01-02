@@ -375,7 +375,7 @@ priv layer DouzeTemplateLoader(ctx: BuildContext): liquid.TemplateLoader {
         let fm = try {
             split_frontmatter(tmpl_src)?
         } catch {
-            e => fail liquid.Error.new(.Render, e.msg)
+            e => fail liquid.Error.new(.Render, e.in_file(ctx.include_path(name)))
         }
         if !has_liquid_syntax(fm.body) {
             return .Some(.PlainText(fm.body))

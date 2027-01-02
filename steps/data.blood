@@ -37,7 +37,9 @@ pub fn run_data_step(def: StepDefinition, files: Vec<VirtualFile>, ctx: BuildCon
         if !vpath_in_dir(f.path, root) {
             fail err("data file '${f.path}' is not under root '$root'")
         }
-        let val = parse_data_file(f.path, f.text)?
+        let val = try { parse_data_file(f.path, f.text)? } catch {
+            e => fail err("data: ${e.in_file(f.path)}")
+        }
         parsed_vals.push(move val)
     }
 

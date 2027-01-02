@@ -214,15 +214,17 @@ priv fn read_extensions(value: Node, place: str, mut warnings: Vec<str>) -> Vec<
 
 /// Load and validate a `bouze.yml` (or `douze.yml`) workflow document. Each message starts with the name of the file.
 pub fn load_workflow_yaml(text: str, source_file: str) -> LoadedWorkflow fails { BouzeError } {
-    let loaded = try { read_workflow(text, source_file)? } catch {
+    let root = try { parse_yaml(text)? } catch {
+        e => fail err(e.in_file(source_file))
+    }
+    let loaded = try { read_workflow(root, source_file)? } catch {
         e => fail err("$source_file: ${e.msg}")
     }
     loaded.warnings = ["$source_file: $w" for w in loaded.warnings]
     loaded
 }
 
-priv fn read_workflow(text: str, source_file: str) -> LoadedWorkflow fails { BouzeError } {
-    let root = parse_yaml(text)?
+priv fn read_workflow(root: Node, source_file: str) -> LoadedWorkflow fails { BouzeError } {
     let site = SiteOptions.default()
     let md_opts = MarkdownOptions.default()
     let steps: Vec<StepDefinition> = []
@@ -327,7 +329,9 @@ priv fn is_workflow_steps_excerpt(root: Node) -> bool {
 /// and bare `steps:` excerpts are accepted as the content of `steps:`, matching Douze `WorkflowSnippet`).
 /// A name that has no effect in Bouze is correct in a snippet.
 pub fn validate_workflow_snippet(text: str) fails { BouzeError } {
-    let root = parse_yaml(text)?
+    let root = try { parse_yaml(text)? } catch {
+        e => fail err("line ${e.line}, col ${e.col}: ${e.msg}")
+    }
     let site = SiteOptions.default()
     let md_opts = MarkdownOptions.default()
     let steps: Vec<StepDefinition> = []

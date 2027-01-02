@@ -176,7 +176,9 @@ priv fn resolve_layout_chain(initial: str, file_path: str, ctx: BuildContext) ->
         let .Some(raw_src) = ctx.load_include(cur_name) else {
             fail err("layout '$cur_name' not found in '${ctx.site.includes_folder}' (used by '$file_path')")
         }
-        let fm = split_frontmatter(raw_src)?
+        let fm = try { split_frontmatter(raw_src)? } catch {
+            e => fail err("layout: ${e.in_file(ctx.include_path(cur_name))}")
+        }
         // Inner layout frontmatter overrides outer layout frontmatter
         let layered = node_obj_overlay(fm.data, cur_fallback)
         cur_fallback = layered.clone()

@@ -63,10 +63,14 @@ A data file can start with a UTF-8 byte order mark. Excel writes this mark in th
 error: option 'scope' of step 'site-data' must be 'site' or 'folder', not 'page'
 error: data file '/other/a.json' is not under root '/_data/'
 error: folder data file '/_content/list.yml' must contain a mapping
-error: unsupported data file extension '.txt' for '/_data/notes.txt'
+error: data: /_data/notes.txt: unsupported data file extension '.txt'; expected '.yml', '.yaml', '.json', '.toml', '.csv', '.tsv' or '.xml'
+error: data: /_data/team.yml(2,1): flow continuation line not indented enough
+error: data: /_data/team.json(4,12): expected a value, found '}'
 error: data: data key 'pkgs' is defined by both '/_data/pkgs.json' and '/_data/pkgs/a.json'
-error: xml(3,1): the end tag '</team>' does not match the start tag '<member>' on line 2
+error: data: /_data/team.xml(3,1): the end tag '</team>' does not match the start tag '<member>' on line 2
 ```
+
+`(4,12)` is line 4, column 12 of the file.
 
 ## Example
 

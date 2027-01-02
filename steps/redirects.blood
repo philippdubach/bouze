@@ -37,7 +37,9 @@ pub fn run_redirects_step_groups(
             std.sys.IoError { .. } => fail err("redirects: cannot read '$data_file'")
             std.Malformed { .. } => fail err("redirects: '$data_file' is not valid UTF-8")
         }
-        let parsed = parse_yaml(raw_text)?
+        let parsed = try { parse_yaml(raw_text)? } catch {
+            e => fail err("redirects: ${e.in_file(data_file)}")
+        }
         if parsed is .List(items) {
             for it in items {
                 if it is .Obj(_) {

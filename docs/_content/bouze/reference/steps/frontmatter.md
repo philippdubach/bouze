@@ -55,8 +55,10 @@ Binary files and unmatched files pass through unchanged.
 
 ```text
 error: frontmatter: /_content/guide/intro.md: required key 'title' is missing
-error: frontmatter: /_content/bad.md: yaml(2,1): ...
+error: frontmatter: /_content/bad.md(3,5): mapping values are not allowed in this context
 ```
+
+`(3,5)` is line 3, column 5 of the source file. The line with the first `---` or `+++` is line 1.
 
 ## Example
 

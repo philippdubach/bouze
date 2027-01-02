@@ -99,7 +99,9 @@ pub fn compile_shortcodes(entries: Vec<(str, str)>) -> (Vec<ShortcodeDef>, Map<s
         }
         seen_names.insert(name.clone(), true)
 
-        let fm = split_frontmatter(text)?
+        let fm = try { split_frontmatter(text)? } catch {
+            e => fail err(e.in_file(path))
+        }
         let is_block = false
         let display_text = ""
         let arg_names: Vec<str> = []
@@ -660,7 +662,7 @@ priv fn render_include_markdown_tag(
     let fm = try {
         split_frontmatter(file_text)?
     } catch {
-        e => fail liquid.Error.new(.Render, "include_markdown '$arg_path': ${e.msg}")
+        e => fail liquid.Error.new(.Render, "include_markdown: ${e.in_file(resolved)}")
     }
 
     let (prot_body, inc_fences) = fence_protect(fm.body, ctx.markdown.math.enabled)

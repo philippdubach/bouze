@@ -86,7 +86,7 @@ priv fn process_frontmatter_file(
         return
     }
     let fm = try { split_frontmatter(f.text)? } catch {
-        e => fail err("frontmatter: ${f.path}: ${e.msg}")
+        e => fail err("frontmatter: ${e.in_file(f.path)}")
     }
     if f.mtime is .Some(dt) {
         let page_obj = match f.metadata.get_own("page") {
