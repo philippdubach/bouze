@@ -2036,3 +2036,36 @@ test "fluid: custom tag span, line prefix, array literal args, and hyphenated ar
     }
     assert out == "line1\n  - 2:5[  - ]\nhero.png|w=[640,1280]|f=[\"webp\",\"png\"]|ah=true"
 }
+
+test "fluid: strict_root_variables reports an undefined variable and not a missing property" {
+    let vars = host_vars()
+    let o = host_options()?
+    o.strict_root_variables = true
+    for src in [
+        "{{ gone }}", "{{ gone.name }}", "{{ gone[0] }}", "{{ gone[key].name }}", "{{ gone.list[0] }}", "{{ pkgs[gone] }}",
+        "{{ gone | upcase }}", "{{ gone | default: 'x' }}", "{{ gone | size }}", "{{ key | append: gone }}",
+        "{% if gone %}{% endif %}", "{% if key and gone.name %}{% endif %}", "{% case gone %}{% when 1 %}{% endcase %}",
+        "{% for x in gone %}{% endfor %}", "{% for x in gone.list %}{% endfor %}", "{% for x in words limit: gone %}{% endfor %}", "{% tablerow x in gone %}{% endtablerow %}",
+        "{% assign x = gone %}", "{% assign x = gone.name %}", "{% capture x %}{{ gone }}{% endcapture %}", "{% render 'auto', auto: gone %}",
+    ] {
+        let host = try { render_on_host(src, vars, false, o)? }
+        assert host is .Err(e) && e.format() == "undefined variable 'gone'"
+        let data = try { render_with_options(parse(src)?, o, mut TemplateContext.from_object(vars.clone()))? }
+        assert data is .Err(e) && e.format() == "undefined variable 'gone'"
+    }
+    for (src, want) in [
+        ("{{ pkgs.gone }}{{ pkgs.gone.name }}{{ pkgs['gone'] }}{{ pkgs.core.types[9].name }}{{ key.gone }}", ""),
+        ("{{ pkgs.gone | default: 'x' }}{% if pkgs.gone %}a{% else %}b{% endif %}{% for x in pkgs.gone %}{% else %}c{% endfor %}", "xbc"),
+        ("{% assign x = pkgs.gone %}{{ x }}{{ x.name }}{{ x[0] }}{{ x[key].name }}{{ words[1] }}{% increment n %}{{ n }}", "01"),
+        ("{% for w in words %}{{ w }}{{ w.gone }}{{ forloop.index }}{% endfor %}{% render 'auto', auto: key %}{% include 'auto' %}", "p12r3[core][1][2]"),
+    ] {
+        assert render_on_host(src, vars, false, o)? == want
+        assert render_with_options(parse(src)?, o, mut TemplateContext.from_object(vars.clone()))? == want
+    }
+    // A partial of `render` does not see the variables of the page
+    let isolated = try { render_on_host("{% render 'auto' %}", vars, false, o)? }
+    assert isolated is .Err(e) && e.format() == "undefined variable 'auto'"
+    let ctx = TemplateContext.new()
+    ctx.strict_root_variables = .Some(false)
+    assert render_with_options(parse("{{ gone }}x")?, o, mut ctx)? == "x"
+}

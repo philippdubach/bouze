@@ -38,6 +38,14 @@ If the step has a `match`, it renders only the files of `match`. The names of th
 | --- | --- | --- | --- |
 | `encode` | `auto`, `html`, `xml`, `json`, or `none` | `auto` | Output encoder for `{{ ... }}` expressions. `auto` selects an encoder from the file's extension (`.html`/`.md`/`.liquid` → HTML, `.xml`/`.svg` → XML, `.json` → JSON string, others → none). |
 | `protect` | `fences` or `none` | `fences` | Set to `none` to evaluate Liquid inside Markdown fenced code blocks as well. |
+| `strict` | boolean | `false` | Set to `true` to stop the build for an undefined variable, such as `titel` or `titel.size`. A missing property, such as `page.titel`, is not an error. The templates of [shortcodes](../liquid.md#shortcodes) are never strict. |
+
+## Errors
+
+```text
+error: liquid: /index.md: undefined variable 'titel'
+error: ./bouze.yml: option 'strict' for step 'render' must be true or false
+```
 
 ## Example
 

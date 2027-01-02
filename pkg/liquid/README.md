@@ -165,6 +165,7 @@ Fluent constructors: `ParserOptions.default()`, `ParserOptions.fluid_default()`,
 | Field | Default | Description |
 | --- | --- | --- |
 | `strict_variables` | `false` | Fail with `.UndefinedVariable` on missing root variables or object properties. |
+| `strict_root_variables` | `false` | Fail with `.UndefinedVariable` on missing root variables. A missing property is nil. `TemplateContext.strict_root_variables` overrides this option for one render. |
 | `strict_filters` | `false` | Fail with `.UnknownFilter` on unregistered filter names (otherwise pass input through). |
 | `max_steps` | `0` | Evaluation step limit covering statements, loop iterations, and array filter passes (`0` = unlimited). |
 | `max_output_size` | `0` | Maximum output/capture/string-filter size in bytes (`0` = unlimited). |

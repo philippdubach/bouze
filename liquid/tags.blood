@@ -672,6 +672,7 @@ priv fn render_include_markdown_tag(
 
     let sub_ctx = liquid.TemplateContext.new()
     sub_ctx.encoder = .Some(lctx.active_encoder())
+    sub_ctx.strict_root_variables = lctx.strict_root_variables
     // Copy caller data (including page-level locals) into sub_ctx
     for e in lctx.data {
         sub_ctx.set_value(e.key, e.value.clone())
@@ -764,6 +765,8 @@ priv fn render_shortcode(
 
     let sub_ctx = liquid.TemplateContext.new()
     sub_ctx.encoder = .Some(lctx.active_encoder())
+    // A shortcode is never strict, so that its arguments can be optional
+    sub_ctx.strict_root_variables = .Some(false)
 
     // 1. Declared params & positional arg names default to nil (never leaking from page scope)
     for p in sc.param_names {

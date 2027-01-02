@@ -33,6 +33,7 @@ pub fn run_liquid_step(
     let protect_fences = def.with_opts.obj_get("protect") != .Some(.Str("none"))
 
     let shared_opts = make_douze_options_with_partials(0u64, ctx, .None)
+    shared_opts.strict_root_variables = def.with_opts.obj_get("strict") is .Some(.Bool(true))
     let needs_sources = !ctx.shortcodes.is_empty()
     if !needs_sources {
         for inc in ctx.parsed_includes {
@@ -219,4 +220,42 @@ test "a step with match reads only the files of match as templates" {
     let templates = TemplateFiles.of(def)
     assert templates.contains(VirtualFile.from_text("/a.js", "/_content/a.js", "", Metadata.new("/"), .None))
     assert !templates.contains(VirtualFile.from_text("/a.css", "/_content/a.css.liquid", "", Metadata.new("/"), .None))
+}
+
+test "strict stops the build for an undefined variable and not for a missing property" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bouze-strict")?
+        defer { let _ = try { tmp.close()? } }
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/_content")?
+        std.sys.Fs.make_dir_all("$root/_includes/shortcodes")?
+        std.sys.write_text("$root/_content/part.md", "---\npermalink: false\n---\n{{ text }}")?
+        std.sys.write_text("$root/_includes/text.html", "{{ page.text }}{{ titel }}")?
+        std.sys.write_text("$root/_includes/shortcodes/note.liquid", "---\nargs: [text]\n---\n({{ text }}{{ titel }}{% include_markdown 'part.md' %})")?
+        let opts = BuildOptions.default()
+        opts.source_dir = root.clone()
+        opts.quiet = true
+        for (strict, body, expected) in [
+            ("true", "{{ titel }}", "error: liquid: /index.md: undefined variable 'titel'"),
+            ("true", "{{ titel.size }}", "error: liquid: /index.md: undefined variable 'titel'"),
+            ("true", "{% include 'text.html' %}", "error: liquid: /index.md: undefined variable 'titel'"),
+            ("true", "{% include_markdown 'part.md' %}", "error: liquid: /index.md: undefined variable 'text'"),
+            ("true", "{% note titel %}", "error: liquid: /index.md: undefined variable 'titel'"),
+            ("true", "{{ collection.all }}", "error: liquid: /index.md: undefined variable 'collection'"),
+            ("true", "{% note %}{% include_markdown 'part.md', text: title %}", "()A"),
+            ("true", "{{ title }}{{ page.titel }}{{ site.url }}{{ none }}{{ none.x }}{{ collections.blog }}{{ title.x }}{{ collections.all | size }}", "A1"),
+            ("true", "```\n{{ titel }}\n```\n{% raw %}{{ titel }}{% endraw %}", "```\n{{ titel }}\n```\n{{ titel }}"),
+            ("false", "a{{ titel }}{% include 'text.html' %}", "a"),
+            ("true", "{% assign x = page.titel %}{{ x }}{{ x[0] }}{{ x[title] }}", ""),
+            ("'true'", "a", "error: $root/bouze.yml: option 'strict' for step 'render' must be true or false"),
+        ] {
+            std.sys.write_text("$root/_content/index.md", "---\ntitle: A\nnone:\n---\n$body")?
+            std.sys.write_text("$root/bouze.yml", "steps:\n  pages: { inputs: '_content/**', uses: frontmatter }\n  permalink: { needs: pages, uses: permalink, with: { root: _content } }\n  collections: { needs: permalink, uses: collect }\n  render: { needs: [permalink, collections], uses: liquid, with: { strict: $strict } }\n  write: { needs: render, uses: write }\n")?
+            let result = match try { run_build(opts)? } {
+                .Ok(_) => std.sys.Fs.read_text("$root/_site/index.md")?
+                .Err(e) => "error: ${e.msg}"
+            }
+            assert "$body: $result" == "$body: $expected"
+        }
+    }
 }

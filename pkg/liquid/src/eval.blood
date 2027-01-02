@@ -146,6 +146,7 @@ priv struct EvalState {
     pub trim_bits: u8,
     pub greedy: bool,
     pub enc: EncoderKind,
+    pub strict_root_variables: bool = false,
     pub tz: TimeZone,
     pub now_sec: i64,
     pub case_insensitive_keys: bool,
@@ -221,6 +222,7 @@ priv fn EvalState.new(
         trim_bits: trimming_bits(options.trimming),
         greedy: options.greedy,
         enc: ctx.encoder ?? options.encoder,
+        strict_root_variables: ctx.strict_root_variables ?? options.strict_root_variables,
         tz: move eff_tz,
         now_sec,
         case_insensitive_keys: options.case_insensitive_keys,
@@ -246,6 +248,7 @@ priv fn EvalState.isolated(parent: EvalState, uses_for_continue: bool) -> EvalSt
         trim_bits: parent.trim_bits,
         greedy: parent.greedy,
         enc: parent.enc,
+        strict_root_variables: parent.strict_root_variables,
         tz: parent.tz.clone(),
         now_sec: parent.now_sec,
         case_insensitive_keys: parent.case_insensitive_keys,
@@ -3145,10 +3148,12 @@ priv fn resolve_root_silent(name: str, st: EvalState, options: TemplateOptions, 
 priv fn resolve_root_var(name: str, st: EvalState, options: TemplateOptions, ctx: TemplateContext) -> Value needs { Resolver, Hooks } fails { Error } {
     let ci = options.case_insensitive_keys
     let mp: Option<str> = .None
+    let is_local = false
     if st.try_resolve_static_local(name, [], options, ctx, ci, false, mut mp) is .Some(v) {
         if !(v is .Undefined) {
             return move v
         }
+        is_local = true
     }
     for e in options.global_values {
         if key_matches(e.key, name, ci) {
@@ -3158,6 +3163,19 @@ priv fn resolve_root_var(name: str, st: EvalState, options: TemplateOptions, ctx
     if !st.is_render_isolated {
         if Resolver.resolve_var(name, []) is .Some(v) {
             return move v
+        }
+    }
+    // `{% assign x = page.missing %}` makes a variable without a value
+    if is_local { handle_undefined_var(name, options)? } else { handle_undefined_root(name, [], st, options)? }
+}
+
+/// Handle a variable that has no value. `props` are the properties that the template reads from the variable.
+/// The variable can exist without these properties.
+priv fn handle_undefined_root(name: str, props: [str], st: EvalState, options: TemplateOptions) -> Value needs { Resolver, Hooks } fails { Error } {
+    if st.strict_root_variables {
+        let exists = !props.is_empty() && !st.is_render_isolated && (Resolver.locate(name, []) is .Some(_) || Resolver.resolve_var(name, []) is .Some(_))
+        if !exists {
+            fail render_err(.UndefinedVariable, "undefined variable '$name'")
         }
     }
     handle_undefined_var(name, options)?
@@ -3484,7 +3502,7 @@ priv fn eval_expr(expr: Expr, mut st: EvalState, options: TemplateOptions, ctx: 
                         return move v
                     }
                 }
-                return handle_undefined_var(root, options)?
+                return handle_undefined_root(root, static_props, st, options)?
             }
 
             // General path (bracketed root `{{ [x] }}` or dynamic indexers `a[b].c`)

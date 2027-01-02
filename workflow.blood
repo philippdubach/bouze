@@ -102,16 +102,15 @@ pub fn SiteOptions.effective_shortcodes_folder(s: SiteOptions) -> str {
     }
 }
 
-/// Site settings node exposed as `site` in the settings scope (e.g. `site.url`).
+/// Site settings node exposed as `site` in the settings scope (e.g. `site.url`). `site` exists also without a setting, so that
+/// `{{ site.url }}` is empty and not an undefined variable.
 pub fn SiteOptions.to_settings_node(s: SiteOptions) -> Node {
     let root = Node.empty_obj()
     let site_obj = Node.empty_obj()
     if !s.url.is_empty() {
         site_obj.obj_set("url", .Str(s.url.clone()))
     }
-    if site_obj.obj_len() > 0 {
-        root.obj_set("site", move site_obj)
-    }
+    root.obj_set("site", move site_obj)
     root
 }
 
@@ -571,7 +570,7 @@ priv fn parse_steps_section(val: Node, mut steps: Vec<StepDefinition>, mut warni
     }
 }
 
-/// Check the name in `uses` and the names in `with`.
+/// Check the name in `uses`, the names in `with`, and the values of `strict` and `extensions`.
 priv fn check_options(def: StepDefinition, mut warnings: Vec<str>) fails { BouzeError } {
     if def.uses.is_empty() {
         return ()
@@ -583,6 +582,9 @@ priv fn check_options(def: StepDefinition, mut warnings: Vec<str>) fails { Bouze
     let place = "for step '${def.name}'"
     if step_options(def.uses) is .Some(known) && def.with_opts is .Obj(options) {
         known.check_all(options, "option", place, mut warnings)?
+    }
+    if def.uses == "liquid" && def.with_opts.obj_get("strict") is .Some(value) && !(value is .Bool(_)) {
+        fail err("option 'strict' $place must be true or false")
     }
     if def.uses == "markdown" && def.with_opts.obj_get("extensions") is .Some(value) {
         let _ = read_extensions(value, place, mut warnings)?

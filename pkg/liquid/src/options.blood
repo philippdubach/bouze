@@ -317,6 +317,8 @@ pub struct CustomBlockEntry {
 /// parser options (including custom tag definitions), and shared partials / pre-parsed partial AST cache.
 pub struct TemplateOptions {
     pub strict_variables: bool = false,
+    /// When `true`, an undefined root variable is an error, and a missing property is nil.
+    pub strict_root_variables: bool = false,
     pub strict_filters: bool = false,
     /// Maximum number of evaluation steps (`0` = unlimited).
     pub max_steps: u64 = 0u64,
@@ -364,6 +366,7 @@ pub struct TemplateOptions {
 pub fn TemplateOptions.default() -> TemplateOptions {
     TemplateOptions {
         strict_variables: false,
+        strict_root_variables: false,
         strict_filters: false,
         max_steps: 0u64,
         max_output_size: 0u64,
@@ -723,6 +726,8 @@ pub struct TemplateContext {
     pub now_unix_sec: Option<i64> = .None,
     /// Optional per-render encoder override (overrides `TemplateOptions.encoder`).
     pub encoder: Option<EncoderKind> = .None,
+    /// Optional per-render override of `TemplateOptions.strict_root_variables`.
+    pub strict_root_variables: Option<bool> = .None,
     /// Optional per-render step limit override.
     pub max_steps: Option<u64> = .None,
     /// Optional per-render output size limit override.
@@ -748,6 +753,7 @@ pub fn TemplateContext.new() -> TemplateContext {
         time_zone: .None,
         now_unix_sec: .None,
         encoder: .None,
+        strict_root_variables: .None,
         max_steps: .None,
         max_output_size: .None,
         max_collection_size: .None,

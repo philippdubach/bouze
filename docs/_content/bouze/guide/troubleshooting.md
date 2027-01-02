@@ -65,6 +65,24 @@ Bouze HTML-encodes `{{ ... }}` expressions in HTML files by default. Pass truste
 
 `uses: liquid` protects Markdown **fenced code blocks** (` ``` ` / `~~~`) automatically, but not inline backtick spans in prose. Either wrap inline Liquid examples in `{% raw %}...{% endraw %}`, or add `liquid: false` to the page's front matter if the page needs no Liquid evaluation at all.
 
+### A wrong variable name shows nothing
+
+An undefined variable is empty, and the build gives no message. To stop the build for an undefined variable, set `strict: true` on the [`liquid`](../reference/steps/liquid.md) step:
+
+```yaml title="bouze.yml"
+render:
+  needs: paginate
+  uses: liquid
+  with:
+    strict: true
+```
+
+```text
+error: liquid: /index.md: undefined variable 'titel'
+```
+
+`strict` has no effect on [layouts](layouts.md), and it does not report a wrong filter name: `{{ title | upcas }}` shows the title without a change.
+
 ## Markdown and code-check errors
 
 ### `check-markdown: <path>: unclosed code fence starting at line N`

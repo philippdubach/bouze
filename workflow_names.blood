@@ -28,7 +28,7 @@ pub fn step_options(uses: str) -> Option<KnownNames> {
         "permalink" => (["root"], ["prefix", "index"])
         "collect" => (["name", "content"], ["sidebar: false"])
         "paginate" => (["root"], [])
-        "liquid" => (["encode", "protect"], ["template", "permalink", "data", "strict: false"])
+        "liquid" => (["encode", "protect", "strict"], ["template", "permalink", "data"])
         "check-markdown" => ([], ["disable", "ignore", "errors: fail"])
         "markdown" => (["extensions"], [])
         "headings" => (["anchors", "anchor-class", "anchor-label", "anchor-html", "levels"], ["wrapper-class", "skip-classes", "ignore-classes"])
