@@ -5,7 +5,7 @@ pub struct MarkdownRenderOutput {
     pub has_tabs: bool,
     pub has_math: bool,
     /// Problems in the text. The caller adds the name of the file and prints them.
-    pub warnings: Vec<str>,
+    pub warnings: Vec<TextError>,
     /// The broken links if `broken-links` is `fail`. The caller stops the build.
     pub broken_links: Vec<str>,
 }
@@ -236,7 +236,7 @@ pub fn render_bouze_markdown_with_sources(
         raw_region_strip_markers(write_footnotes(html, footnotes))
     }
 
-    let warnings: Vec<str> = []
+    let warnings: Vec<TextError> = []
     let broken_links: Vec<str> = []
     if !file_source_path.is_empty() && !sources_map.is_empty() {
         let broken: Set<str> = Set.new()
@@ -246,7 +246,7 @@ pub fn render_bouze_markdown_with_sources(
         match opts.broken_links {
             "fail" => broken_links = broken.items()
             "ignore" => {}
-            _ => warnings = broken.items()
+            _ => warnings = [TextError { line: 0, col: 0, msg: msg.clone() } for msg in broken.items()]
         }
     }
 
@@ -533,7 +533,7 @@ priv fn preprocess_md_blocks(
             let rest = trimmed[colons..trimmed.len()].trim()
             let (kind_raw, label_raw, id_attr) = parse_container_header(rest)
             let kind = to_ascii_lower(kind_raw)
-            if kind == "tabs" || is_aside_kind(kind, opts.aside.kinds) {
+            if kind == "tabs" || is_aside_kind(kind, opts.aside) {
                 let body_buf = std.bytes.Bytes.new()
                 i = i + 1
                 while i < lines.len() {
@@ -675,7 +675,7 @@ priv fn render_aside_container(
     let default_title = if opts.aside.titles.obj_get(kind) is .Some(.Str(t)) && !t.is_empty() {
         t
     } else {
-        capitalize_ascii(kind)
+        capitalize(kind)
     }
     let title_html = ""
     let aria_label = ""
@@ -1137,16 +1137,6 @@ priv fn parse_container_header(rest: str) -> (str, str, str) {
     }
 }
 
-priv fn is_aside_kind(kind: str, kinds: Vec<str>) -> bool {
-    if kinds.is_empty() {
-        return kind == "note" || kind == "tip" || kind == "caution" || kind == "danger" || kind == "warning" || kind == "important"
-    }
-    for k in kinds {
-        if k == kind { return true }
-    }
-    false
-}
-
 priv fn parse_alert_kind(line: str) -> str {
     let start: Option<u64> = try { line.find("[!")? }
     let .Some(s) = start else { return "" }
@@ -1155,9 +1145,3 @@ priv fn parse_alert_kind(line: str) -> str {
     to_ascii_lower(line[s + 2..c].trim())
 }
 
-priv fn capitalize_ascii(s: str) -> str {
-    if s.is_empty() { return "" }
-    let first = to_ascii_upper(s[0..1].clone())
-    let rest = s[1..s.len()]
-    "$first$rest"
-}

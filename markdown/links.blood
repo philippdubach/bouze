@@ -260,7 +260,7 @@ test "a broken link to a Markdown file gives one message" {
         let opts = MarkdownOptions.default()
         opts.broken_links = setting.clone()
         let out = render_bouze_markdown_with_sources(source, "/_content/a.md", sources, opts)
-        assert std.text.join(out.warnings, "\n") == warnings
+        assert std.text.join([w.msg.clone() for w in out.warnings], "\n") == warnings
         assert std.text.join(out.broken_links, "\n") == broken_links
         assert out.html.contains("<a href=\"no%20ne.md#x\">a</a>")
     }

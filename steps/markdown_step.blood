@@ -96,7 +96,7 @@ priv fn process_markdown_file(
     if res.has_tabs { any_tabs = true }
     if res.has_math { any_math = true }
     for w in res.warnings {
-        warnings.push("${f.source_path}: $w")
+        warnings.push(w.in_file(f.source_path))
     }
     for l in res.broken_links {
         broken_links.push("${f.source_path}: $l")

@@ -16,7 +16,7 @@ fn md_rows(table: str) -> Vec<(str, str)> {
 
 /// The blocks of a Markdown text with their first lines, for example `quote 0 (p 0 'a\nb')`. The link definitions are at the end.
 fn md_outline(src: str) -> str {
-    let doc = parse_md_blocks(src)
+    let doc = parse_md_blocks(src, .none())
     let out = md_outline_blocks(doc, doc.blocks[0].first)
     let links = doc.links.entries()
     links.sort_by_key { e => e.0.clone() }
@@ -55,6 +55,7 @@ fn md_outline_blocks(doc: MdDoc, first: u64) -> str {
                 }
                 ("table", cells)
             }
+            _ => ("extension", "")
         }
         let inner = if b.first == 0 { "" } else { " (${md_outline_blocks(doc, b.first)})" }
         parts.push("$name ${b.line}$content$inner")

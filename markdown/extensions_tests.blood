@@ -27,11 +27,11 @@ test "a code fence with a diagram or a chart is a figure" {
         let source = "> ~~~$lang title=\"*a* &amp; b\"\n> ${code.replace("\n", "\n> ")}\n> ~~~"
         let opts = MarkdownOptions.default()
         let text = html_encode(code)
-        std.r#test.assert_eq_str(lang, render_markdown(source, opts), "<blockquote>\n<pre><code class=\"language-$lang\" data-meta=\"title=&quot;*a* &amp; b&quot;\">$text\n</code></pre>\n</blockquote>\n")
+        std.r#test.assert_eq_str(lang, render_markdown(source, .none(), opts).html, "<blockquote>\n<pre><code class=\"language-$lang\" data-meta=\"title=&quot;*a* &amp; b&quot;\">$text\n</code></pre>\n</blockquote>\n")
         opts.mermaid = true
         opts.graphviz = true
         opts.charts = true
-        let html = render_markdown(source, opts)
+        let html = render_markdown(source, .none(), opts).html
         assert html.starts_with("<blockquote>\n<figure class=\"$class\"><div tabindex=\"0\" style=\"overflow-x:auto\"><svg")
         assert html.ends_with("</div><figcaption>*a* &amp; b</figcaption><pre class=\"$pre\" hidden>$text\n</pre></figure>\n</blockquote>\n")
     }
@@ -40,5 +40,79 @@ test "a code fence with a diagram or a chart is a figure" {
 test "the class of code has the prefix from the options" {
     let opts = MarkdownOptions.default()
     opts.code_class_prefix = "\"x\" "
-    assert render_markdown("~~~a\n~~~", opts) == "<pre><code class=\"&quot;x&quot; a\"></code></pre>\n"
+    assert render_markdown("~~~a\n~~~", .none(), opts).html == "<pre><code class=\"&quot;x&quot; a\"></code></pre>\n"
+}
+
+/// The HTML of a text with all extensions. A warning is a line such as `! 1: text` after the HTML.
+fn extended_html(source: str, opts: MarkdownOptions) -> str {
+    let out = render_markdown(source, MdExtensions { containers: true }, opts)
+    let html = out.html
+    for w in out.warnings { html.push("! ${w.line}: ${w.msg}\n") }
+    html
+}
+
+test "asides, tabs, and alerts" {
+    // Short names for the element and the class of an aside
+    let opts = MarkdownOptions.default()
+    opts.aside.tag = "i"
+    opts.aside.css_class = "c"
+    let table = r##"
+-- The title is Markdown. The label of the element is its text.
+:::note[Use `a` & *b*]¶*c*¶::: => <i aria-label="Use a &amp; b" class="c c--note"><p class="c__title" aria-hidden="true">Use <code>a</code> &amp; <em>b</em></p>¶<div class="c__content">¶<p><em>c</em></p>¶</div>¶</i>¶
+:::TIP See [a](/b) {#x y} ¶c => <i id="x" aria-label="See a" class="c c--tip"><p class="c__title">See <a href="/b">a</a></p>¶<div class="c__content">¶<p>c</p>¶</div>¶</i>¶
+::: note →[a]¶:::¶b => <i aria-label="[a]" class="c c--note"><p class="c__title" aria-hidden="true">[a]</p>¶<div class="c__content">¶</div>¶</i>¶<p>b</p>¶
+:::danger[a] b] c {#} => <i aria-label="a] b" class="c c--danger"><p class="c__title" aria-hidden="true">a] b</p>¶<div class="c__content">¶</div>¶</i>¶
+:::caution[ a => <i aria-label="a" class="c c--caution"><p class="c__title" aria-hidden="true">a</p>¶<div class="c__content">¶</div>¶</i>¶
+:::note {a} => <i aria-label="{a}" class="c c--note"><p class="c__title" aria-hidden="true">{a}</p>¶<div class="c__content">¶</div>¶</i>¶
+:::note[]{#a"b} => <i id="a&quot;b" aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶</div>¶</i>¶
+:::tip ![&amp; *a*](/b) <b>c</b>&copy; => <i aria-label="&amp; a c©" class="c c--tip"><p class="c__title" aria-hidden="true"><img src="/b" alt="&amp; a" /> <b>c</b>©</p>¶<div class="c__content">¶</div>¶</i>¶
+:::tip[![](/a)] => <i aria-label="Tip" class="c c--tip"><p class="c__title" aria-hidden="true"><img src="/a" alt="" /></p>¶<div class="c__content">¶</div>¶</i>¶
+-- An aside can interrupt a paragraph. It ends at a line with the same number of `:`, or with more.
+a¶   :::tip¶b¶    :::¶::¶   ::::→¶c => <p>a</p>¶<i aria-label="Tip" class="c c--tip"><p class="c__title" aria-hidden="true">Tip</p>¶<div class="c__content">¶<p>b¶:::¶::</p>¶</div>¶</i>¶<p>c</p>¶
+::::tip¶:::note¶a¶:::¶b¶::::¶c => <i aria-label="Tip" class="c c--tip"><p class="c__title" aria-hidden="true">Tip</p>¶<div class="c__content">¶<i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶<p>a</p>¶</div>¶</i>¶<p>b</p>¶</div>¶</i>¶<p>c</p>¶
+:::tip¶- ~~~¶  a¶:::¶b => <i aria-label="Tip" class="c c--tip"><p class="c__title" aria-hidden="true">Tip</p>¶<div class="c__content">¶<ul>¶<li>¶<pre><code>a¶</code></pre>¶</li>¶</ul>¶</div>¶</i>¶<p>b</p>¶
+-- In a list and in a quote. The empty lines in the aside do not change the list.
+- a¶  :::tip¶¶  b¶¶  :::¶- c => <ul>¶<li>a¶<i aria-label="Tip" class="c c--tip"><p class="c__title" aria-hidden="true">Tip</p>¶<div class="c__content">¶<p>b</p>¶</div>¶</i>¶</li>¶<li>c</li>¶</ul>¶
+> :::tip¶> a¶b¶> :::¶> c¶¶d => <blockquote>¶<i aria-label="Tip" class="c c--tip"><p class="c__title" aria-hidden="true">Tip</p>¶<div class="c__content">¶<p>a¶b</p>¶</div>¶</i>¶<p>c</p>¶</blockquote>¶<p>d</p>¶
+-- These lines are text
+::tip¶:::¶a¶::: [b] => <p>::tip¶:::¶a¶::: [b]</p>¶
+:::tab[a]¶b¶::: => <p>:::tab[a]¶b¶:::</p>¶
+    :::tip => <pre><code>:::tip¶</code></pre>¶
+-- Tabs. The files are in the first group only.
+::::tabs[A & "b"]¶:::tab[`x`] {#y}¶*a*¶:::¶:::TAB z & <b>¶b¶:::¶:::: => <link rel="stylesheet" href="/assets/tabs/tabs.css">¶<script src="/assets/tabs/tabs.js"></script>¶<div class="douze-tabs" data-group="A &amp; &quot;b&quot;">¶<div id="y" class="douze-tabs__panel">¶<div class="douze-tabs__label">`x`</div>¶<p><em>a</em></p>¶</div>¶<div class="douze-tabs__panel">¶<div class="douze-tabs__label">z &amp; &lt;b&gt;</div>¶<p>b</p>¶</div>¶</div>¶
+- ::::Tabs¶  a¶  :::tab[b]¶  :::tab[c]¶¶::::tabs => <ul>¶<li>¶<link rel="stylesheet" href="/assets/tabs/tabs.css">¶<script src="/assets/tabs/tabs.js"></script>¶<div class="douze-tabs">¶<p>a</p>¶<div class="douze-tabs__panel">¶<div class="douze-tabs__label">b</div>¶<p>:::tab[c]</p>¶</div>¶</div>¶</li>¶</ul>¶<div class="douze-tabs">¶</div>¶
+-- Alerts. `important` is a note, and `warning` is a caution.
+> [!NOTE]¶> a => <i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶<p>a</p>¶</div>¶</i>¶
+> [!Warning]→A *b* ¶>¶> - c => <i aria-label="A b" class="c c--caution"><p class="c__title" aria-hidden="true">A <em>b</em></p>¶<div class="c__content">¶<ul>¶<li>c</li>¶</ul>¶</div>¶</i>¶
+1. > [!IMPORTANT]¶   > > [!TIP] => <ol>¶<li>¶<i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶<i aria-label="Tip" class="c c--tip"><p class="c__title" aria-hidden="true">Tip</p>¶<div class="c__content">¶</div>¶</i>¶</div>¶</i>¶</li>¶</ol>¶
+> [a]: /b¶> [!NOTE]¶> [c]: /d¶> [a] [c] => <i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶<p><a href="/b">a</a> <a href="/d">c</a></p>¶</div>¶</i>¶
+> a¶> [!NOTE]¶¶> [!NOTE]a¶¶> [!]¶> [!N¶¶[!NOTE] => <blockquote>¶<p>a¶[!NOTE]</p>¶</blockquote>¶<blockquote>¶<p>[!NOTE]a</p>¶</blockquote>¶<blockquote>¶<p>[!]¶[!N</p>¶</blockquote>¶<p>[!NOTE]</p>¶
+> ***¶> [!NOTE]¶¶> # [!NOTE]¶¶> [!NOTE]¶> ---¶¶- [!NOTE] => <blockquote>¶<hr />¶<p>[!NOTE]</p>¶</blockquote>¶<blockquote>¶<h1>[!NOTE]</h1>¶</blockquote>¶<blockquote>¶<h2>[!NOTE]</h2>¶</blockquote>¶<ul>¶<li>[!NOTE]</li>¶</ul>¶
+-- Unknown names
+a¶¶:::x¶b¶:::¶¶> [!Y-z_1] => <p>a</p>¶<i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶<p>b</p>¶</div>¶</i>¶<i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶</div>¶</i>¶! 3: unknown aside kind 'x'; rendered as 'note'¶! 7: unknown aside kind 'y-z_1'; rendered as 'note'¶
+> [a]: /b¶> [!X]¶¶:::y][a => <i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶</div>¶</i>¶<i aria-label="Note" class="c c--note"><p class="c__title" aria-hidden="true">Note</p>¶<div class="c__content">¶</div>¶</i>¶! 2: unknown aside kind 'x'; rendered as 'note'¶! 4: unknown aside kind 'y]'; rendered as 'note'¶
+"##
+    for (source, html) in md_rows(table) { std.r#test.assert_eq_str(source, extended_html(source, opts), html) }
+    // Too many asides in one another
+    assert extended_html(":::tip\n".repeat(200), opts).split("<i ").len() == 129
+    assert render_markdown_basic(":::note\na\n\n> [!NOTE]") == "<p>:::note\na</p>\n<blockquote>\n<p>[!NOTE]</p>\n</blockquote>\n"
+}
+
+test "the kinds and the titles of asides, and the address of the files for tabs" {
+    let opts = MarkdownOptions.default()
+    opts.aside.kinds = ["x", "warning", "été"]
+    opts.aside.titles.obj_set("warning", .Str("W & \"y\""))
+    opts.aside.titles.obj_set("x", .Str(""))
+    assert extended_html("> [!WARNING]", opts) == "<aside aria-label=\"W &amp; &quot;y&quot;\" class=\"aside aside--warning\"><p class=\"aside__title\" aria-hidden=\"true\">W &amp; &quot;y&quot;</p>\n<div class=\"aside__content\">\n</div>\n</aside>\n"
+    assert extended_html(":::été", opts).contains("aria-label=\"Été\" class=\"aside aside--été\"")
+    assert extended_html(":::tip", opts).starts_with("<aside aria-label=\"X\" class=\"aside aside--x\">")
+    assert extended_html(":::tip", opts).ends_with("! 1: unknown aside kind 'tip'; rendered as 'x'\n")
+    assert extended_html("> [!IMPORTANT]", opts).ends_with("! 1: unknown aside kind 'note'; rendered as 'x'\n")
+    opts.aside.kinds.push("important")
+    assert extended_html("> [!IMPORTANT]", opts).contains("class=\"aside aside--important\"")
+    for (output, url, expected) in [("a/b", "", "/a/b/"), ("a", "/c&d", "/c&amp;d/")] {
+        opts.tabs.output = output.clone()
+        opts.tabs.url = url.clone()
+        assert extended_html("::::tabs", opts) == "<link rel=\"stylesheet\" href=\"${expected}tabs.css\">\n<script src=\"${expected}tabs.js\"></script>\n<div class=\"douze-tabs\">\n</div>\n"
+    }
 }

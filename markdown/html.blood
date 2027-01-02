@@ -1,15 +1,15 @@
 namespace bouze
 
 /// The HTML of Markdown text, with the default options of Bouze.
-pub fn render_markdown_basic(src: str) -> str { render_markdown(src, MarkdownOptions.default()) }
+pub fn render_markdown_basic(src: str) -> str { render_markdown(src, .none(), MarkdownOptions.default()).html }
 
-/// The HTML of Markdown text: CommonMark, and the tables, task lists, deleted text, and links of GitHub. HTML in the Markdown
-/// text stays as it is.
-pub fn render_markdown(src: str, opts: MarkdownOptions) -> str {
+/// The HTML of Markdown text: CommonMark, the tables, task lists, deleted text, and links of GitHub, and `extensions`. HTML in
+/// the Markdown text stays as it is.
+pub fn render_markdown(src: str, extensions: MdExtensions, opts: MarkdownOptions) -> MarkdownRenderOutput {
     // CommonMark replaces U+0000
-    if src.contains("\0") { return render_markdown(src.replace("\0", "\u{FFFD}"), opts) }
+    if src.contains("\0") { return render_markdown(src.replace("\0", "\u{FFFD}"), extensions, opts) }
     let w = MdWriter {
-        doc: parse_md_blocks(src),
+        doc: parse_md_blocks(src, extensions),
         inlines: MdInlines.new(),
         out: Vec.with_capacity(src.len() + src.len() / 4 + 64),
         text: MdSpan { start: 0, end: 0 },
@@ -17,10 +17,14 @@ pub fn render_markdown(src: str, opts: MarkdownOptions) -> str {
         in_link: false,
         image_depth: 0,
         image_title: .None,
+        has_tabs: false,
+        warnings: [],
     }
     w.write_blocks(opts)
-    let html = w.out.into_str_lossy()
-    if raw_region_has_markers(src) { raw_region_strip_markers(html) } else { html }
+    let MdWriter { out, has_tabs, warnings, .. } = move w
+    let html = out.into_str_lossy()
+    if raw_region_has_markers(src) { html = raw_region_strip_markers(html) }
+    MarkdownRenderOutput { html: move html, has_tabs, has_math: false, warnings: move warnings, broken_links: [] }
 }
 
 priv struct MdWriter {
@@ -36,6 +40,13 @@ priv struct MdWriter {
     image_depth: u64,
     /// The title of the image, which comes after `alt`.
     image_title: Option<MdSpan>,
+    has_tabs: bool,
+    warnings: Vec<TextError>,
+}
+
+/// Add a warning about the line `line` of the text. The first line is 0.
+pub fn MdWriter.warn(mut w: MdWriter, line: u64, msg: str) {
+    w.warnings.push(TextError { line: line + 1, col: 0, msg: msg.clone() })
 }
 
 /// Write the blocks of the page. Thousands of quotes can be in one another, so this function does not call itself.
@@ -47,10 +58,10 @@ priv fn MdWriter.write_blocks(mut w: MdWriter, opts: MarkdownOptions) {
             id = w.doc.blocks[id].first
             continue
         }
-        w.end_block(id)
+        w.end_block(id, opts)
         while w.doc.blocks[id].next == 0 && w.doc.blocks[id].parent != 0 {
             id = w.doc.blocks[id].parent
-            w.end_block(id)
+            w.end_block(id, opts)
         }
         id = w.doc.blocks[id].next
     }
@@ -110,15 +121,27 @@ priv fn MdWriter.start_block(mut w: MdWriter, id: u64, opts: MarkdownOptions) {
         }
         .Html => w.out.push_bytes(b.text.of(w.doc.text.view_of()))
         .Table { columns, rows } => w.write_table(columns, rows)
+        .Aside { name, id } => {
+            let kind = w.aside_kind(std.text.from_utf8_lossy(name.of(w.doc.text.view_of())), b.line, opts.aside)
+            w.start_aside(b, kind, id, opts)
+        }
+        .Alert { name } => {
+            let kind = w.aside_kind(alert_kind(std.text.from_utf8_lossy(name.of(w.doc.text.view_of())), opts.aside), b.line, opts.aside)
+            w.start_aside(b, kind, MdSpan { start: 0, end: 0 }, opts)
+        }
+        .Tabs => w.start_tabs(b.text, opts)
+        .Tab { id } => w.start_tab(b.text, id)
     }
 }
 
-priv fn MdWriter.end_block(mut w: MdWriter, id: u64) {
+priv fn MdWriter.end_block(mut w: MdWriter, id: u64, opts: MarkdownOptions) {
     match w.doc.blocks[id].kind {
         .Quote => w.out.push_bytes(b"</blockquote>\n")
         .List { ordered: true, .. } => w.out.push_bytes(b"</ol>\n")
         .List { .. } => w.out.push_bytes(b"</ul>\n")
         .Item { .. } => w.out.push_bytes(b"</li>\n")
+        .Aside { .. } | .Alert { .. } => w.end_aside(opts)
+        .Tabs | .Tab { .. } => w.out.push_bytes(b"</div>\n")
         _ => ()
     }
 }
@@ -139,10 +162,11 @@ priv fn code_info(info: [u8]) -> (str, str) {
     (text[0..end].clone(), text[end..text.len()].trim())
 }
 
-priv fn push_md_attribute(mut out: Vec<u8>, name: str, value: str) {
+/// Write an attribute such as ` id="a"`.
+pub fn push_md_attribute(mut out: Vec<u8>, name: str, value: [u8]) {
     out.push_str(name)
     out.push_bytes(b"=\"")
-    push_md_text(mut out, std.bytes.of_str(value))
+    push_md_text(mut out, value)
     out.push('"')
 }
 
@@ -244,10 +268,31 @@ priv fn MdWriter.write_cell(mut w: MdWriter, name: [u8], align: MdAlign, cell: M
 }
 
 /// Write the text of a block or a table cell. `text` is a part of `doc.text`.
-priv fn MdWriter.write_text(mut w: MdWriter, text: MdSpan) {
+pub fn MdWriter.write_text(mut w: MdWriter, text: MdSpan) {
+    w.parse_text(text)
+    for i in 0..w.inlines.events.len() { w.write_inline(w.inlines.events[i]) }
+}
+
+/// Write the text of a block without its elements, for an attribute. The tags in the text go away.
+pub fn MdWriter.write_plain_text(mut w: MdWriter, text: MdSpan) {
+    w.parse_text(text)
+    w.image_depth = 1
+    for i in 0..w.inlines.events.len() {
+        if !(w.inlines.events[i] is .Html { .. }) { w.write_alt(w.inlines.events[i]) }
+    }
+    w.image_depth = 0
+}
+
+priv fn MdWriter.parse_text(mut w: MdWriter, text: MdSpan) {
     w.text = text
     w.inlines.parse(text.of(w.doc.text.view_of()), w.doc.links, mut w.doc.decoded)
-    for i in 0..w.inlines.events.len() { w.write_inline(w.inlines.events[i]) }
+}
+
+/// Take the HTML after the first `start` bytes from `out`.
+pub fn MdWriter.cut(mut w: MdWriter, start: u64) -> str {
+    let html = std.text.from_utf8_lossy(w.out.view_range(start, w.out.len()))
+    w.out.truncate(start)
+    html
 }
 
 priv fn MdWriter.write_inline(mut w: MdWriter, event: MdInline) {

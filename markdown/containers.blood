@@ -1,0 +1,143 @@
+namespace bouze
+
+/// The first line of a container, such as `:::note[Title] {#id}`, as parts of the line.
+@derive(Copy)
+pub struct MdContainer {
+    /// The number of colons.
+    pub length: u64,
+    pub name: MdSpan,
+    /// The text in the brackets after the name, or the text after a space.
+    pub title: MdSpan,
+    pub id: MdSpan,
+}
+
+/// A container is text if it is in this number of other blocks. Each line of the text goes through all open containers, so
+/// thousands of them would be slow.
+pub const MD_MAX_CONTAINERS: u64 = 128
+
+/// Read the first line of a container. A line with only colons is not the start of a container.
+pub fn md_container(line: [u8]) -> Option<MdContainer> {
+    let length = md_run(line, 0)
+    if length < 3 { return .None }
+    let all = md_trim(line, MdSpan { start: length, end: line.len })
+    let id = MdSpan { start: all.end, end: all.end }
+    if all.len() > 0 && line[all.end - 1] == '}' && std.bytes.rfind_byte(line[0..all.end], '{') is .Some(open) && open >= all.start && line[open + 1] == '#' {
+        id = MdSpan { start: open + 2, end: open + 2 }
+        while id.end + 1 < all.end && !md_is_space(line[id.end]) { id.end = id.end + 1 }
+        all = md_trim(line, MdSpan { start: all.start, end: open })
+    }
+    let name = MdSpan { start: all.start, end: all.start }
+    while name.end < all.end && !md_is_space(line[name.end]) && line[name.end] != '[' { name.end = name.end + 1 }
+    if name.len() == 0 { return .None }
+    let title = md_trim(line, MdSpan { start: name.end, end: all.end })
+    if title.len() > 0 && line[name.end] == '[' {
+        // The title can have brackets, as in `:::note[See [the guide](/guide/)]`
+        let end = std.bytes.rfind_byte(line[0..title.end], ']') ?? title.end
+        title = md_trim(line, MdSpan { start: name.end + 1, end: std.num.max(name.end + 1, end) })
+    }
+    .Some(MdContainer { length, name, title, id })
+}
+
+/// Read the first line of an alert, `[!NAME]` or `[!NAME] Title`. The result is the name, the title, and the position of the
+/// next line.
+pub fn md_alert(text: [u8]) -> Option<(MdSpan, MdSpan, u64)> {
+    if !std.bytes.starts_with(text, b"[!") { return .None }
+    let end: u64 = 2
+    while end < text.len && (std.text.is_ascii_alnum(text[end]) || text[end] == '-' || text[end] == '_') { end = end + 1 }
+    if end == 2 || end == text.len || text[end] != ']' { return .None }
+    let line_end = std.bytes.find_byte(text, end, text.len, '\n')
+    if end + 1 < line_end && !md_is_space(text[end + 1]) { return .None }
+    let title = md_trim(text, MdSpan { start: end + 1, end: line_end })
+    .Some((MdSpan { start: 2, end }, title, std.num.min(line_end + 1, text.len)))
+}
+
+/// The kinds of asides if `aside.kinds` is not set.
+priv const ASIDE_KINDS: [str; 6] = ["note", "tip", "caution", "danger", "warning", "important"]
+
+priv fn is_aside_kind(name: str, opts: AsideOptions) -> bool {
+    if !opts.kinds.is_empty() { return opts.kinds.contains(name) }
+    for kind in ASIDE_KINDS {
+        if name == kind { return true }
+    }
+    false
+}
+
+/// The kind of an alert. GitHub has two alerts that are not asides of Douze.
+pub fn alert_kind(name: str, opts: AsideOptions) -> str {
+    match name {
+        "important" if !opts.kinds.contains(name) => "note"
+        "warning" if !opts.kinds.contains(name) => "caution"
+        _ => name.clone()
+    }
+}
+
+/// `s` with an uppercase letter at the start.
+pub fn capitalize(s: str) -> str {
+    let out = ""
+    for c in s.chars() { out.push_char(if out.is_empty() { std.text.upper_char(c) } else { c }) }
+    out
+}
+
+/// The kind of an aside. An unknown name gives the first kind and a warning.
+pub fn MdWriter.aside_kind(mut w: MdWriter, name: str, line: u64, opts: AsideOptions) -> str {
+    if is_aside_kind(name, opts) { return name.clone() }
+    let first: str = if opts.kinds.is_empty() { ASIDE_KINDS[0].clone() } else { opts.kinds[0].clone() }
+    w.warn(line, "unknown aside kind '$name'; rendered as '$first'")
+    first
+}
+
+/// Write the start of an aside. The title of the block `b` is Markdown.
+pub fn MdWriter.start_aside(mut w: MdWriter, b: MdBlock, kind: str, id: MdSpan, opts: MarkdownOptions) {
+    let start = w.out.len()
+    w.write_text(b.text)
+    let title = w.cut(start)
+    // The label of the element is the text of the title
+    w.write_plain_text(b.text)
+    let label = w.cut(start).trim()
+    let default_title: str = if opts.aside.titles.obj_get(kind) is .Some(.Str(t)) && !t.is_empty() { t } else { capitalize(kind) }
+    if title.is_empty() { title = html_encode_attr(default_title) }
+    if label.is_empty() { label = html_encode_attr(default_title) }
+
+    let class = opts.aside.css_class
+    w.out.push('<')
+    w.out.push_str(opts.aside.tag)
+    if id.len() > 0 { push_md_attribute(mut w.out, " id", id.of(w.doc.text.view_of())) }
+    w.out.push_str(" aria-label=\"$label\" class=\"$class $class--$kind\"><p class=\"${class}__title\"")
+    // A screen reader reads the label. A link must stay open to the keyboard, so the title is then not hidden.
+    if !title.contains("<a ") { w.out.push_bytes(b" aria-hidden=\"true\"") }
+    w.out.push_str(">$title</p>\n<div class=\"${class}__content\">\n")
+}
+
+pub fn MdWriter.end_aside(mut w: MdWriter, opts: MarkdownOptions) { w.out.push_str("</div>\n</${opts.aside.tag}>\n") }
+
+/// Write the start of a group of tabs. The links to the style sheet and to the script come before the first group.
+pub fn MdWriter.start_tabs(mut w: MdWriter, group: MdSpan, opts: MarkdownOptions) {
+    if !w.has_tabs {
+        w.has_tabs = true
+        let url = html_encode(tabs_url(opts.tabs))
+        w.out.push_str("<link rel=\"stylesheet\" href=\"${url}tabs.css\">\n<script src=\"${url}tabs.js\"></script>\n")
+    }
+    w.out.push_bytes(b"<div class=\"douze-tabs\"")
+    if group.len() > 0 { push_md_attribute(mut w.out, " data-group", group.of(w.doc.text.view_of())) }
+    w.out.push_bytes(b">\n")
+}
+
+/// Write the start of a tab. Its label is text.
+pub fn MdWriter.start_tab(mut w: MdWriter, label: MdSpan, id: MdSpan) {
+    w.out.push_bytes(b"<div")
+    if id.len() > 0 { push_md_attribute(mut w.out, " id", id.of(w.doc.text.view_of())) }
+    w.out.push_bytes(b" class=\"douze-tabs__panel\">\n<div class=\"douze-tabs__label\">")
+    push_md_text(mut w.out, label.of(w.doc.text.view_of()))
+    w.out.push_bytes(b"</div>\n")
+}
+
+/// The folder of the files for tabs.
+priv fn tabs_url(opts: TabsOptions) -> str {
+    if !opts.url.is_empty() {
+        vpath_dir(opts.url)
+    } else if !opts.output.is_empty() {
+        vpath_dir(opts.output)
+    } else {
+        "/assets/tabs/"
+    }
+}
