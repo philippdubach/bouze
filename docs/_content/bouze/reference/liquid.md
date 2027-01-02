@@ -377,7 +377,7 @@ Generates a complete feed document from a collection, sorted newest-first by `da
 | `author` | `site.author` (else `title`) | Feed author name. |
 | `url` | `"/"` | Home page path relative to `site.url`. |
 
-Requires `site.url` in `bouze.yml` or `url` in `_data/site.yml`. Each entry reads `title`, `date`, `updated`, `guid`, `tags`, and `description` from the page's data.
+Requires `site.url` in `bouze.yml` or `url` in `_data/site.yml`. Each entry reads `title`, `date`, `updated`, `guid`, `tags`, and `description` from the page's data. The addresses of pages have percent codes: the page `/two words/` is `https://example.com/two%20words/` in the feed.
 
 Bouze makes the full text from the Markdown source of the page. It does the same for the excerpt if the page has no `description`. Thus Liquid code and containers such as `:::note` are plain text in the feed, and relative links stay relative. For a page that is not a Markdown file, the feed has only the `description`.
 

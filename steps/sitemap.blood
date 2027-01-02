@@ -71,8 +71,7 @@ pub fn run_sitemap_step_groups(
                     }
                 }
 
-                let norm = normalize_url(f.path)
-                let loc = "$site_root$norm"
+                let loc = "$site_root${encode_url_path(normalize_url(f.path))}"
                 let lastmod = resolve_sitemap_lastmod(f.metadata)
                 rows.push(SitemapRow { loc, lastmod })
             }

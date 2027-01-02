@@ -299,7 +299,7 @@ test "check-links decodes the addresses of links and redirects" {
     }
 }
 
-test "links in tags and in included files are correct" {
+test "links in tags, the addresses in the sitemap, and the addresses in the feeds are correct" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("bouze-links")?
         defer { let _ = try { tmp.close()? } }
@@ -308,15 +308,17 @@ test "links in tags and in included files are correct" {
             std.sys.Fs.make_dir_all("$root/$dir")?
         }
         for (file, text) in [
+            ("bouze.yml", "site: { url: 'https://example.com' }\n"),
             ("_includes/shortcodes/box.html", "---\nblock: true\n---\n<div>{{ body }}</div>"),
             ("_includes/part.html", "<img src=\"my photo.png\">"),
             ("_content/parts/part.md", "---\npermalink: false\n---\n[part](<two words.md>)\n\n{% markdown %}[in part](<two words.md>){% endmarkdown %}"),
-            ("_content/docs/two words.md", "Text\n"),
+            ("_content/docs/two words.md", "---\ndate: 2026-01-02\ntags: [post]\n---\nText\n"),
             ("_content/parts/two words.md", "Text\n"),
             ("_content/docs/plain.md", "---\nmarkdown: false\n---\nText\n"),
             ("_content/docs/my photo.png", "png"),
             ("_content/docs/a.md", "[plain](plain.md)\n\n{% include 'part.html' %}\n\n{% box %}[box](two%20words.md){% endbox %}\n\n{% include_markdown 'parts/part.md' %}\n"),
             ("_content/docs/b.html", "---\ntitle: B\n---\n{% markdown %}[tag](two%20words.md){% endmarkdown %}{% include_markdown 'parts/part.md' %}"),
+            ("_content/feed.html", "---\npermalink: /all posts.xml\n---\n{{ collections.post | feed: 'atom' }}"),
         ] {
             std.sys.write_text("$root/$file", text)?
         }
@@ -333,6 +335,9 @@ test "links in tags and in included files are correct" {
             ("docs/b/index.html", "<a href=\"/docs/two%20words/\">tag</a>"),
             ("docs/b/index.html", "<a href=\"/docs/two%20words/\">part</a>"),
             ("docs/b/index.html", "<a href=\"/docs/two%20words/\">in part</a>"),
+            ("sitemap.xml", "<loc>https://example.com/docs/two%20words/</loc>"),
+            ("all posts.xml", "<id>https://example.com/docs/two%20words/</id>"),
+            ("all posts.xml", "href=\"https://example.com/all%20posts.xml\""),
         ] {
             assert std.sys.Fs.read_text("$root/_site/$file")?.contains(text)
         }

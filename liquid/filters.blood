@@ -719,7 +719,7 @@ priv fn render_feed_filter(
     let desc = fnamed_str(args, "description", site_desc)
     let lang = fnamed_str(args, "language", site_lang)
     let url_arg = fnamed_str(args, "url", "/")
-    let page_url = if meta.get_own("url") is .Some(.Str(u)) { u } else { "/" }
+    let page_url = if meta.get_own("url") is .Some(.Str(u)) { encode_url_path(u) } else { "/" }
     let author_name = fnamed_str(args, "author", if site_author.is_empty() { title.clone() } else { site_author })
 
     let items: Vec<Node> = match input {
@@ -746,6 +746,10 @@ priv fn render_feed_filter(
         let it = items[order[k].0]
         let dt = order[k].1
         let item_url_raw = if it.obj_get("url") is .Some(.Str(u)) { u } else { "/" }
+        if it.obj_get("inputPath") is .Some(_) {
+            // The url of a page is a path. The urls of other data are addresses.
+            item_url_raw = encode_url_path(item_url_raw)
+        }
         let item_url = make_absolute_url(root, item_url_raw)
         let data = it.obj_get("data") ?? Node.empty_obj()
         let item_title = if data.obj_get("title") is .Some(.Str(t)) && !t.is_empty() { t } else { item_url.clone() }

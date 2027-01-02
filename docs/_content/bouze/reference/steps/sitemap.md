@@ -19,6 +19,7 @@ The step emits only its generated files, so [write](write.md) must depend on bot
 - Requires `site.url` in `bouze.yml` (or `url` in `_data/site.yml`) so all `<loc>` entries are absolute URLs.
 - Only lists `.html` files located under the directory of `with.output` (for example `output: docs/sitemap.xml` lists only pages under `/docs/`).
 - Strips trailing `index.html` from page URLs and sorts `<url>` entries lexicographically by `<loc>`.
+- Writes percent codes for the characters that an address cannot contain. The page `/two words/` is `https://example.com/two%20words/` in the sitemap.
 - Excludes:
   - 404 pages (`*/404.html` and `<output-dir>/404/index.html`)
   - Pages where `sitemap: false` resolves through metadata scopes
